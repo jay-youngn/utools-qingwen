@@ -1,0 +1,69 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { X } from "lucide-vue-next";
+defineProps<{ title: string; subtitle?: string; wide?: boolean }>();
+const emit = defineEmits<{ close: [] }>();
+const panel = ref<HTMLElement>();
+let previousFocus: HTMLElement | null = null;
+function keydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    emit("close");
+  }
+  if (event.key !== "Tab") return;
+  const elements = [
+    ...(panel.value?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]',
+    ) || []),
+  ].filter((item) => !item.hidden && item.getAttribute("type") !== "hidden");
+  const first = elements[0],
+    last = elements.at(-1);
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last?.focus();
+  }
+  if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first?.focus();
+  }
+}
+onMounted(async () => {
+  previousFocus = document.activeElement as HTMLElement;
+  await nextTick();
+  panel.value
+    ?.querySelector<HTMLElement>("input, textarea, select, button")
+    ?.focus();
+});
+onBeforeUnmount(() => previousFocus?.focus());
+</script>
+
+<template>
+  <div
+    class="modal-backdrop"
+    @mousedown.self="emit('close')"
+    @keydown="keydown"
+  >
+    <section
+      ref="panel"
+      class="modal"
+      :class="{ wide }"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="title"
+    >
+      <header class="modal-header">
+        <div>
+          <h2>{{ title }}</h2>
+          <p v-if="subtitle">{{ subtitle }}</p>
+        </div>
+        <button class="icon-button" aria-label="关闭" @click="emit('close')">
+          <X :size="19" />
+        </button>
+      </header>
+      <div class="modal-content"><slot /></div>
+      <footer v-if="$slots.footer" class="modal-footer">
+        <slot name="footer" />
+      </footer>
+    </section>
+  </div>
+</template>
