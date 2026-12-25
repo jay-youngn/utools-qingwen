@@ -119,15 +119,17 @@ describe("preload 生命周期", () => {
     };
     mock.storage.saveProvider({ id: "p1" }, "");
     const cancel = vi.fn();
+    const electronOpen = vi.fn(async () => {});
+    const nativeOpen = vi.fn(async () => {});
     const window: any = {};
     runInNewContext(
       readFileSync(new URL("../public/preload.js", import.meta.url), "utf8"),
       {
-        utools: native,
+        utools: { ...native, shellOpenExternal: nativeOpen },
         window,
         require: (path: string) =>
           path === "electron"
-            ? { shell: { openExternal: vi.fn(async () => {}) } }
+            ? { shell: { openExternal: electronOpen } }
             : path.includes("storage")
               ? { createStorage }
               : { startRequest: vi.fn(() => ({ cancel })) },
@@ -154,5 +156,38 @@ describe("preload 生命周期", () => {
     expect(() =>
       window.aiAssistant.openExternal("javascript:alert(1)"),
     ).toThrow("链接类型");
+    window.aiAssistant.openExternal("https://example.com");
+    expect(nativeOpen).toHaveBeenCalledWith("https://example.com");
+    expect(electronOpen).not.toHaveBeenCalled();
+    expect(typeof window.aiAssistant.openExternal).toBe("function");
+  });
+  it("缺少 shellOpenExternal 时回退到 electron.shell", () => {
+    const opened: string[] = [];
+    const window: any = {};
+    runInNewContext(
+      readFileSync(new URL("../public/preload.js", import.meta.url), "utf8"),
+      {
+        utools: {
+          onPluginEnter: () => {},
+          onPluginOut: () => {},
+        },
+        window,
+        require: (path: string) =>
+          path === "electron"
+            ? {
+                shell: {
+                  openExternal: (url: string) => {
+                    opened.push(url);
+                    return Promise.resolve();
+                  },
+                },
+              }
+            : path.includes("storage")
+              ? { createStorage }
+              : { startRequest: vi.fn(() => ({ cancel: vi.fn() })) },
+      },
+    );
+    window.aiAssistant.openExternal("mailto:a@example.com");
+    expect(opened).toEqual(["mailto:a@example.com"]);
   });
 });

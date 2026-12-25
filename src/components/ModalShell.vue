@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { X } from "lucide-vue-next";
-defineProps<{ title: string; subtitle?: string; wide?: boolean }>();
+const props = defineProps<{
+  title: string;
+  subtitle?: string;
+  wide?: boolean;
+  initialFocus?: string;
+}>();
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>();
 let previousFocus: HTMLElement | null = null;
@@ -30,9 +35,18 @@ function keydown(event: KeyboardEvent) {
 onMounted(async () => {
   previousFocus = document.activeElement as HTMLElement;
   await nextTick();
-  panel.value
-    ?.querySelector<HTMLElement>("input, textarea, select, button")
-    ?.focus();
+  const content = panel.value?.querySelector(".modal-content");
+  const preferred = props.initialFocus
+    ? panel.value?.querySelector<HTMLElement>(props.initialFocus)
+    : null;
+  const focusTarget =
+    preferred ??
+    content?.querySelector<HTMLElement>(
+      "input:not([disabled]), textarea:not([disabled]), select:not([disabled])",
+    ) ??
+    content?.querySelector<HTMLElement>("button:not([disabled])") ??
+    panel.value?.querySelector<HTMLElement>("button");
+  focusTarget?.focus();
 });
 onBeforeUnmount(() => previousFocus?.focus());
 </script>

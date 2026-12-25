@@ -1,0 +1,137 @@
+/* 设计令牌：颜色、字阶、圆角、阴影与焦点环。
+   所有样式只引用这里的变量，不写裸色值；亮暗主题在 :root[data-theme="dark"] 中成对定义。 */
+:root {
+  color-scheme: light;
+
+  /* 底色 */
+  --bg-canvas: #f6f7f5;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef0ec;
+  --bg-sidebar: #f4f5f2;
+  --bg-hover: #e7ebe6;
+
+  /* 文字（white 15.8:1 / secondary 7.0:1 / tertiary 5.35:1） */
+  --text-primary: #1e2421;
+  --text-secondary: #525b56;
+  --text-tertiary: #646d67;
+  --text-placeholder: #8b938d;
+  --text-on-brand: #ffffff;
+
+  /* 品牌 */
+  --brand-50: #e9f3ed;
+  --brand-100: #d6e8dd;
+  --brand-200: #b6d3c2;
+  --brand-500: #2a8a63;
+  --brand-600: #1f6f4f;
+  --brand-700: #185a40;
+  --brand-solid: #1f6f4f;
+  --brand-solid-hover: #185a40;
+
+  /* 语义 */
+  --danger: #b42318;
+  --danger-fill: #b42318;
+  --danger-fill-hover: #961e14;
+  --danger-50: #fef1ef;
+  --warning: #8a5a00;
+  --warning-50: #fff7e0;
+  --success: #1e7a4b;
+
+  /* 边框 */
+  --border-subtle: #e6e9e5;
+  --border-default: #d5dad5;
+  --border-strong: #b3bcb5;
+  --switch-off: #8b938d;
+
+  /* 遮罩、焦点、阴影 */
+  --overlay: rgba(22, 32, 26, 0.32);
+  --overlay-soft: rgba(22, 32, 26, 0.16);
+  --focus-ring: #1f6f4f;
+  --focus-glow: rgba(31, 111, 79, 0.22);
+  --shadow-sm: 0 1px 2px rgba(16, 24, 20, 0.06);
+  --shadow-md: 0 4px 16px rgba(16, 24, 20, 0.08);
+  --shadow-menu: 0 8px 24px rgba(16, 24, 20, 0.12);
+  --shadow-pop: 0 5px 20px rgba(16, 24, 20, 0.16);
+  --shadow-lg: 0 16px 40px rgba(16, 24, 20, 0.14);
+
+  /* 代码块（亮暗主题都使用深色代码底） */
+  --code-bg: #1e2420;
+  --code-header: #262d28;
+  --code-text: #d9e0d8;
+  --code-muted: #8b9690;
+  --code-ok: #9fd1ae;
+  --code-keyword: #c9a7e8;
+  --code-string: #9fd1ae;
+  --code-number: #e8c48a;
+  --code-comment: #8b9690;
+  --code-function: #8fc7e8;
+  --code-attr: #e8c48a;
+  --code-punctuation: #a9b4ac;
+
+  /* 圆角 */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 16px;
+
+  /* 字阶：中文最小 11px，仅用于元信息；正文 14px；控件文字 13px */
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-ui: 13px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 18px;
+  --font-title: 20px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #131614;
+  --bg-surface: #1b1f1c;
+  --bg-subtle: #242a26;
+  --bg-sidebar: #161917;
+  --bg-hover: #222824;
+
+  --text-primary: #e9ede9;
+  --text-secondary: #aeb7b0;
+  --text-tertiary: #8c968f;
+  --text-placeholder: #707a73;
+  --text-on-brand: #ffffff;
+
+  --brand-50: #1b2c24;
+  --brand-100: #263d31;
+  --brand-200: #33513f;
+  --brand-500: #4fa877;
+  --brand-600: #6bc79b;
+  --brand-700: #6bc79b;
+  --brand-solid: #2c815e;
+  --brand-solid-hover: #35916a;
+
+  --danger: #f08a7e;
+  --danger-fill: #b42318;
+  --danger-fill-hover: #961e14;
+  --danger-50: #33201d;
+  --warning: #e0b15a;
+  --warning-50: #2f2618;
+  --success: #6bc79b;
+
+  --border-subtle: #262c28;
+  --border-default: #363d38;
+  --border-strong: #4a534d;
+  --switch-off: #5d675f;
+
+  --overlay: rgba(0, 0, 0, 0.56);
+  --overlay-soft: rgba(0, 0, 0, 0.42);
+  --focus-ring: #6bc79b;
+  --focus-glow: rgba(107, 199, 155, 0.26);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.32);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --shadow-pop: 0 5px 20px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+
+  --code-bg: #101412;
+  --code-header: #1a201c;
+}

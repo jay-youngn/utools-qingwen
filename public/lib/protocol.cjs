@@ -83,10 +83,10 @@ function buildRequest(provider, request) {
     body.store = false;
     if (maxTokens !== null) body.max_output_tokens = maxTokens;
   } else {
-    body.messages = [
-      { role: "system", content: request.instructions },
-      ...request.messages,
-    ];
+    // Many compatible endpoints reject an empty system message; omit it entirely.
+    body.messages = request.instructions
+      ? [{ role: "system", content: request.instructions }, ...request.messages]
+      : [...request.messages];
     const field = provider.tokenField || "max_completion_tokens";
     if (!["max_completion_tokens", "max_tokens"].includes(field))
       throw new Error("最大 Token 字段配置无效");

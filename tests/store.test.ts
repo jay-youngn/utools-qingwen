@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createChatStore } from "../src/store";
+import { defaultParameters } from "../src/domain";
 import { assistant, memoryBridge, provider } from "./helpers";
 
 describe("聊天状态与持久化", () => {
@@ -164,20 +165,75 @@ describe("聊天状态与持久化", () => {
     expect(() => emptyStore.send("问题")).toThrow("供应商");
     expect(emptyStore.state.messages).toHaveLength(0);
   });
-  it("保护被引用供应商和模型，删除聊天后允许解除引用", () => {
+  it("移除被引用的模型时自动改指向剩余模型，不阻断保存", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
-    const chat = store.newConversation();
-    expect(() => store.removeProvider(provider.id)).toThrow("引用");
-    expect(() =>
+    store.newConversation();
+    const { remapped } = store.saveProvider({
+      ...provider,
+      models: [
+        { id: "another", name: "另一模型" },
+        { id: "third", name: "第三模型" },
+      ],
+    });
+    expect(remapped).toBe(2);
+    expect(store.state.assistants[0]).toMatchObject({
+      providerId: provider.id,
+      modelId: "another",
+    });
+    expect(mock.data.conversations[0].modelId).toBe("another");
+    expect(
       store.saveProvider({
         ...provider,
         models: [{ id: "another", name: "另一模型" }],
+      }).remapped,
+    ).toBe(0);
+  });
+  it("删除被引用的供应商时迁移或清空助手与聊天的引用", () => {
+    const other = {
+      ...provider,
+      id: "provider-2",
+      name: "另一供应商",
+      models: [{ id: "other-model", name: "另一模型" }],
+    };
+    const mock = memoryBridge({ providers: [provider, other] });
+    const store = createChatStore(mock.bridge);
+    store.newConversation();
+    expect(() =>
+      store.removeProvider(provider.id, {
+        providerId: provider.id,
+        modelId: "test-model",
       }),
-    ).toThrow("引用");
-    store.removeConversation(chat.id);
-    store.saveAssistant({ ...assistant, providerId: "", modelId: "" });
-    store.removeProvider(provider.id);
+    ).toThrow("替代模型");
+    expect(
+      store.removeProvider(provider.id, {
+        providerId: other.id,
+        modelId: "other-model",
+      }),
+    ).toBe(2);
+    expect(store.state.assistants[0]).toMatchObject({
+      providerId: other.id,
+      modelId: "other-model",
+    });
+    expect(mock.data.conversations[0]).toMatchObject({
+      providerId: other.id,
+      modelId: "other-model",
+    });
+    expect(store.state.providers.map((item) => item.id)).toEqual([other.id]);
+    store.saveAssistant({
+      ...assistant,
+      providerId: other.id,
+      modelId: "other-model",
+    });
+    store.removeProvider(other.id);
+    expect(store.state.assistants[0]).toMatchObject({
+      providerId: "",
+      modelId: "",
+    });
+    expect(mock.data.conversations[0]).toMatchObject({
+      providerId: "",
+      modelId: "",
+    });
     expect(store.state.providers).toHaveLength(0);
   });
   it("助手删除级联删除其消息，不影响其他助手", () => {
@@ -193,6 +249,50 @@ describe("聊天状态与持久化", () => {
     expect(mock.data.messages).toHaveLength(0);
     expect(mock.data.conversations).toHaveLength(0);
   });
+  it("已完成的最后一条回复可重新生成，并覆盖旧内容", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    store.send("问题");
+    mock.latest().emit({ type: "done", status: "completed", text: "旧回答" });
+    const oldReply = store.state.messages.at(-1)!;
+    store.send("", oldReply.id);
+    mock.latest().emit({ type: "done", status: "completed", text: "新回答" });
+    expect(
+      store.state.messages.filter((m) => m.role === "assistant"),
+    ).toHaveLength(1);
+    expect(store.state.messages.at(-1)).toMatchObject({
+      id: oldReply.id,
+      content: "新回答",
+      status: "completed",
+    });
+    expect(
+      mock.data.messages.filter((m) => m.role === "assistant"),
+    ).toHaveLength(1);
+  });
+  it("只有首轮自动命名，手动改回「新聊天」后不再被覆盖", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    store.send("问题一");
+    mock.latest().emit({ type: "done", status: "completed", text: "回复" });
+    expect(store.conversation()!.title).toBe("问题一");
+    const renamed = { ...store.conversation()!, title: "新聊天" };
+    store.updateConversation(renamed);
+    store.send("问题二");
+    mock.latest().emit({ type: "done", status: "completed", text: "回复二" });
+    expect(store.conversation()!.title).toBe("新聊天");
+  });
+  it("重命名刷新排序时间，改模型或参数不刷新", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const chat = store.newConversation();
+    const original = chat.updatedAt;
+    vi.spyOn(Date, "now").mockReturnValue(original + 5000);
+    store.updateConversation({ ...chat, modelId: provider.models[0]!.id });
+    expect(store.conversation()!.updatedAt).toBe(original);
+    store.updateConversation({ ...store.conversation()!, title: "改个名字" });
+    expect(store.conversation()!.updatedAt).toBe(original + 5000);
+    vi.restoreAllMocks();
+  });
   it("云端同步刷新不覆盖进行中的流式文本", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
@@ -200,5 +300,57 @@ describe("聊天状态与持久化", () => {
     mock.latest().emit({ type: "delta", text: "增量" });
     store.reload();
     expect(store.state.messages.at(-1)!.content).toBe("增量");
+  });
+  it("待生效模型与参数只在首次发送建会话时落库，非法参数不建会话", () => {
+    const mock = memoryBridge({ conversations: [], messages: [] });
+    const store = createChatStore(mock.bridge);
+    expect(() =>
+      store.send("你好", undefined, {
+        parameters: { ...defaultParameters(), temperature: 5 },
+      }),
+    ).toThrow("模型温度");
+    expect(mock.data.conversations).toHaveLength(0);
+    expect(mock.bridge.save).not.toHaveBeenCalled();
+    store.send("你好", undefined, {
+      providerId: provider.id,
+      modelId: "test-model",
+      parameters: { ...defaultParameters(), temperature: 0.5 },
+    });
+    expect(mock.data.conversations).toHaveLength(1);
+    expect(mock.data.conversations[0]).toMatchObject({
+      providerId: provider.id,
+      modelId: "test-model",
+      parameters: { temperature: 0.5 },
+    });
+    const chatId = mock.data.conversations[0]!.id;
+    mock.latest().emit({ type: "done", status: "completed", text: "好" });
+    store.send("再来", undefined, {
+      providerId: provider.id,
+      modelId: "test-model",
+      parameters: { ...defaultParameters(), temperature: 1.5 },
+    });
+    expect(mock.data.conversations).toHaveLength(1);
+    // 已有会话忽略待生效覆盖值：继续使用会话自己的参数
+    expect(mock.latest().input.parameters.temperature).toBe(0.5);
+    expect(
+      store.state.messages.filter((m) => m.conversationId === chatId),
+    ).toHaveLength(4);
+  });
+  it("newConversation 应用传入的覆盖值", () => {
+    const mock = memoryBridge({
+      assistants: [{ ...assistant, providerId: "", modelId: "" }],
+      conversations: [],
+      messages: [],
+    });
+    const store = createChatStore(mock.bridge);
+    const created = store.newConversation({
+      providerId: provider.id,
+      modelId: "test-model",
+      parameters: { ...defaultParameters(), stream: false },
+    });
+    expect(created.providerId).toBe(provider.id);
+    expect(created.modelId).toBe("test-model");
+    expect(created.parameters.stream).toBe(false);
+    expect(mock.data.conversations).toHaveLength(1);
   });
 });

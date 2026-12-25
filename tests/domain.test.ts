@@ -126,6 +126,15 @@ describe("请求映射和边界", () => {
       });
     },
   );
+  it("Chat 系统提示词为空时不发送空 system 消息", () => {
+    const request = input();
+    request.instructions = "";
+    const { body } = buildRequest(
+      { ...provider, protocol: "chat-completions" },
+      request,
+    );
+    expect(body.messages).toEqual([{ role: "user", content: "你好" }]);
+  });
   it("Responses 最大输出字段正确", () => {
     const request = input();
     request.parameters.maxTokens = 16;

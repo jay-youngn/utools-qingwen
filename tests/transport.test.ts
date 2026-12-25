@@ -235,6 +235,20 @@ describe("原生 HTTP 集成", () => {
     });
     expect(request.events[0]).toEqual({ type: "delta", text: "未完成" });
   });
+  it("连接中途被断开时立即判定 unexpected_eof 并保留已收到文本", async () => {
+    const url = await endpoint((_req, res) => {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.flushHeaders();
+      res.write(sse({ type: "response.output_text.delta", delta: "半句" }));
+      setTimeout(() => res.socket?.destroy(), 10);
+    });
+    const request = run(url, "responses");
+    expect(await request.done).toMatchObject({
+      type: "error",
+      error: { code: "unexpected_eof" },
+    });
+    expect(request.events[0]).toEqual({ type: "delta", text: "半句" });
+  });
   it.each([401, 403, 404, 429, 400])(
     "HTTP %s 错误可见且密钥被遮罩",
     async (status) => {

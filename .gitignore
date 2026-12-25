@@ -6,3 +6,8 @@ coverage/
 *.upxs
 .env*
 !.env.example
+.claude/
+.vscode/
+.ai-coding-insight/
+.workbuddy/
+.codebuddy/

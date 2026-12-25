@@ -2,6 +2,7 @@
 import { reactive, ref } from "vue";
 import { Trash2 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import ConfirmDialog from "./ConfirmDialog.vue";
 import type { Assistant } from "../types";
 import type { ChatStore } from "../store";
 import { makeId, modelValue, parseModelValue } from "../domain";
@@ -20,6 +21,8 @@ const form = reactive<Assistant>(
       },
 );
 const error = ref("");
+const confirming = ref(false);
+const chatCount = ref(0);
 function save() {
   try {
     props.store.saveAssistant(form);
@@ -30,15 +33,13 @@ function save() {
   }
 }
 function remove() {
-  const count = props.store.state.conversations.filter(
+  chatCount.value = props.store.state.conversations.filter(
     (chat) => chat.assistantId === form.id,
   ).length;
-  if (
-    !window.confirm(
-      `删除助手“${form.name}”及其 ${count} 个聊天？此操作无法撤销。`,
-    )
-  )
-    return;
+  confirming.value = true;
+}
+function removeConfirmed() {
+  confirming.value = false;
   try {
     props.store.removeAssistant(form.id);
     emit("close");
@@ -105,11 +106,25 @@ function selectModel(event: Event) {
           v-if="assistant"
           type="button"
           class="text-button danger"
+          :disabled="store.state.assistants.length <= 1"
+          :title="
+            store.state.assistants.length <= 1
+              ? '至少保留一个助手，无法删除'
+              : undefined
+          "
           @click="remove"
         >
-          <Trash2 :size="15" />删除助手</button
-        ><button class="button primary" type="submit">保存助手</button>
+          <Trash2 :size="15" />删除助手
+        </button>
+        <button class="button primary" type="submit">保存助手</button>
       </footer>
     </form>
   </ModalShell>
+  <ConfirmDialog
+    v-if="confirming"
+    title="删除助手"
+    :message="`删除助手“${form.name}”及其 ${chatCount} 个聊天？此操作无法撤销。`"
+    @close="confirming = false"
+    @confirm="removeConfirmed"
+  />
 </template>

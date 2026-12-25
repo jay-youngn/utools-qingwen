@@ -34,6 +34,16 @@ export interface Conversation {
   createdAt: number;
   updatedAt: number;
 }
+/** Values a caller wants applied only when a conversation is actually created. */
+export interface ConversationOverrides {
+  providerId?: string;
+  modelId?: string;
+  parameters?: Parameters;
+}
+export interface ModelTarget {
+  providerId: string;
+  modelId: string;
+}
 export type MessageStatus =
   "completed" | "generating" | "error" | "cancelled" | "incomplete" | "refused";
 export interface Message {

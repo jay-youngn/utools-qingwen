@@ -1,6 +1,5 @@
 "use strict";
 
-const { shell } = require("electron");
 const { createStorage } = require("./lib/storage.cjs");
 const { startRequest } = require("./lib/transport.cjs");
 const storage = createStorage(utools);
@@ -37,7 +36,19 @@ window.aiAssistant = {
   copyText: (text) => utools.copyText(text),
   openExternal(url) {
     if (!/^(https?:|mailto:)/i.test(url)) throw new Error("不支持此链接类型");
-    shell.openExternal(url).catch(() => {});
+    if (typeof utools.shellOpenExternal === "function") {
+      try {
+        const result = utools.shellOpenExternal(url);
+        if (result && typeof result.catch === "function")
+          result.catch(() => {});
+        return;
+      } catch (_) {
+        /* Fall through to Electron's shell when uTools rejects the call. */
+      }
+    }
+    require("electron")
+      .shell.openExternal(url)
+      .catch(() => {});
   },
   onEnter(callback) {
     enterListeners.add(callback);

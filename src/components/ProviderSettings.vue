@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import {
   Plus,
   Server,
@@ -10,9 +10,10 @@ import {
   EyeOff,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import ConfirmDialog from "./ConfirmDialog.vue";
 import type { ChatStore } from "../store";
 import type { Provider } from "../types";
-import { makeId } from "../domain";
+import { makeId, modelValue, parseModelValue } from "../domain";
 const props = defineProps<{ store: ChatStore; preview: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const fresh = (): Provider => ({
@@ -28,8 +29,33 @@ const form = reactive<Provider>(fresh());
 const key = ref(""),
   error = ref(""),
   saved = ref(false),
+  savedNote = ref(""),
   showKey = ref(false),
+  confirming = ref(false),
   clearKey = ref(false);
+const references = ref({ assistants: 0, conversations: 0 });
+const replacement = ref("");
+const referenceCount = computed(
+  () => references.value.assistants + references.value.conversations,
+);
+const alternatives = computed(() =>
+  props.store.state.providers
+    .filter((provider) => provider.id !== form.id)
+    .flatMap((provider) =>
+      provider.models.map((model) => ({
+        value: modelValue(provider.id, model.id),
+        label: `${provider.name} / ${model.name}`,
+      })),
+    ),
+);
+const deleteMessage = computed(() => {
+  const { assistants, conversations } = references.value;
+  if (!referenceCount.value) return `删除供应商“${form.name}”及其 API Key？`;
+  const parts: string[] = [];
+  if (assistants) parts.push(`${assistants} 个助手`);
+  if (conversations) parts.push(`${conversations} 个聊天`);
+  return `供应商“${form.name}”正被 ${parts.join("和 ")} 使用。删除后这些引用会按下方选择处理：`;
+});
 function edit(provider?: Provider) {
   Object.assign(
     form,
@@ -38,31 +64,61 @@ function edit(provider?: Provider) {
   key.value = "";
   error.value = "";
   saved.value = false;
+  savedNote.value = "";
   showKey.value = false;
   clearKey.value = false;
 }
-if (props.store.state.providers[0]) edit(props.store.state.providers[0]);
+function activeProvider() {
+  const preferredId =
+    props.store.conversation()?.providerId ||
+    props.store.assistant()?.providerId ||
+    "";
+  return (
+    props.store.state.providers.find((item) => item.id === preferredId) ??
+    props.store.state.providers[0]
+  );
+}
+const initial = activeProvider();
+if (initial) edit(initial);
 function save() {
   try {
-    props.store.saveProvider(
+    const { provider: updated, remapped } = props.store.saveProvider(
       form,
       clearKey.value ? "" : key.value || undefined,
     );
-    const updated = props.store.state.providers.find(
-      (item) => item.id === form.id,
-    );
-    if (updated) edit(updated);
+    edit(updated);
     saved.value = true;
+    savedNote.value = remapped
+      ? `已保存，${remapped} 个引用改用 ${updated.models[0]!.name}`
+      : "";
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
     saved.value = false;
   }
 }
 function remove() {
-  if (!window.confirm(`删除供应商“${form.name}”及其 API Key？`)) return;
+  references.value = {
+    assistants: props.store.state.assistants.filter(
+      (item) => item.providerId === form.id,
+    ).length,
+    conversations: props.store.state.conversations.filter(
+      (item) => item.providerId === form.id,
+    ).length,
+  };
+  replacement.value = "";
+  confirming.value = true;
+}
+function removeConfirmed() {
+  confirming.value = false;
   try {
-    props.store.removeProvider(form.id);
-    edit(props.store.state.providers[0]);
+    const target = replacement.value
+      ? (() => {
+          const [providerId, modelId] = parseModelValue(replacement.value);
+          return { providerId, modelId };
+        })()
+      : undefined;
+    props.store.removeProvider(form.id, target);
+    edit(activeProvider());
   } catch (e) {
     error.value = (e as Error).message;
   }
@@ -218,11 +274,33 @@ function remove() {
           @click="remove"
         >
           <Trash2 :size="15" />删除供应商</button
-        ><span v-if="saved" class="saved"><Check :size="14" />已保存</span
-        ><button class="button primary" type="submit" form="provider-form">
+        ><span v-if="saved" class="saved"
+          ><Check :size="14" />{{ savedNote || "已保存" }}</span
+        >
+        <button class="button primary" type="submit" form="provider-form">
           保存供应商
         </button>
       </div>
     </template>
   </ModalShell>
+  <ConfirmDialog
+    v-if="confirming"
+    title="删除供应商"
+    :message="deleteMessage"
+    @close="confirming = false"
+    @confirm="removeConfirmed"
+  >
+    <label v-if="referenceCount" class="confirm-field"
+      >助手与聊天的模型改为<select v-model="replacement">
+        <option value="">清空模型（稍后手动重新选择）</option>
+        <option
+          v-for="option in alternatives"
+          :key="option.value"
+          :value="option.value"
+        >
+          {{ option.label }}
+        </option>
+      </select></label
+    >
+  </ConfirmDialog>
 </template>

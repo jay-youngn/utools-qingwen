@@ -2,6 +2,7 @@ import { reactive } from "vue";
 import {
   contextMessages,
   createConversation,
+  defaultParameters,
   makeId,
   validateParameters,
   validateProvider,
@@ -10,8 +11,10 @@ import type {
   Assistant,
   Bridge,
   Conversation,
+  ConversationOverrides,
   GenerationEvent,
   Message,
+  ModelTarget,
   Provider,
   RecordKind,
   RecordValue,
@@ -139,11 +142,19 @@ export function createChatStore(bridge: Bridge) {
         .filter((item) => item.assistantId === id)
         .sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id || "";
   }
-  function newConversation() {
+  function newConversation(overrides?: ConversationOverrides) {
     if (state.fatalError) throw new Error("请先恢复数据库连接");
     const selected = assistant();
     if (!selected) throw new Error("请先创建助手");
-    const created = createConversation(selected);
+    const base = createConversation(selected);
+    const created: Conversation = {
+      ...base,
+      providerId: overrides?.providerId ?? base.providerId,
+      modelId: overrides?.modelId ?? base.modelId,
+      parameters: overrides?.parameters
+        ? { ...overrides.parameters }
+        : base.parameters,
+    };
     persist("conversation", created);
     state.conversations.push(created);
     state.conversationId = created.id;
@@ -152,8 +163,13 @@ export function createChatStore(bridge: Bridge) {
   function updateConversation(value: Conversation) {
     const index = state.conversations.findIndex((item) => item.id === value.id);
     if (index < 0) throw new Error("聊天不存在");
-    persist("conversation", value);
-    state.conversations[index] = JSON.parse(JSON.stringify(value));
+    // Only a rename should reorder the list; model/parameter edits keep their position.
+    const next =
+      value.title !== state.conversations[index]!.title
+        ? { ...value, updatedAt: Date.now() }
+        : value;
+    persist("conversation", next);
+    state.conversations[index] = JSON.parse(JSON.stringify(next));
   }
   function saveAssistant(value: Assistant) {
     if (!value.name.trim()) throw new Error("请输入助手名称");
@@ -172,6 +188,30 @@ export function createChatStore(bridge: Bridge) {
     if (index < 0) state.assistants.push(saved);
     else state.assistants[index] = saved;
   }
+  function retargetReferences(
+    matches: (item: { providerId: string; modelId: string }) => boolean,
+    target: ModelTarget,
+  ) {
+    let assistants = 0;
+    let conversations = 0;
+    for (const item of state.assistants) {
+      if (!matches(item)) continue;
+      const updated = { ...item, ...target };
+      persist("assistant", updated);
+      const index = state.assistants.findIndex((a) => a.id === item.id);
+      state.assistants[index] = updated;
+      assistants++;
+    }
+    for (const item of state.conversations) {
+      if (!matches(item)) continue;
+      const updated = { ...item, ...target };
+      persist("conversation", updated);
+      const index = state.conversations.findIndex((c) => c.id === item.id);
+      state.conversations[index] = updated;
+      conversations++;
+    }
+    return { assistants, conversations };
+  }
   function saveProvider(value: Provider, newKey?: string) {
     const cleaned = {
       ...value,
@@ -184,15 +224,6 @@ export function createChatStore(bridge: Bridge) {
     };
     const invalid = validateProvider(cleaned);
     if (invalid) throw new Error(invalid);
-    const references = [...state.assistants, ...state.conversations].filter(
-      (item) => item.providerId === value.id,
-    );
-    if (
-      references.some(
-        (item) => !cleaned.models.some((model) => model.id === item.modelId),
-      )
-    )
-      throw new Error("模型仍被助手或聊天引用，请先更换其模型");
     if (
       Object.values(state.active).some(
         (request) => request.providerId === value.id,
@@ -203,20 +234,40 @@ export function createChatStore(bridge: Bridge) {
     const index = state.providers.findIndex((item) => item.id === saved.id);
     if (index < 0) state.providers.push(saved);
     else state.providers[index] = saved;
+    const validModels = new Set(saved.models.map((model) => model.id));
+    const fallback = saved.models[0]!.id;
+    const remapped = retargetReferences(
+      (item) => item.providerId === saved.id && !validModels.has(item.modelId),
+      { providerId: saved.id, modelId: fallback },
+    );
+    return {
+      provider: saved,
+      remapped: remapped.assistants + remapped.conversations,
+    };
   }
-  function removeProvider(id: string) {
-    if (
-      [...state.assistants, ...state.conversations].some(
-        (item) => item.providerId === id,
-      )
-    )
-      throw new Error("供应商仍被助手或聊天引用，请先更换其模型");
+  function removeProvider(id: string, replacement?: ModelTarget) {
     if (
       Object.values(state.active).some((request) => request.providerId === id)
     )
       throw new Error("此供应商仍有请求进行中");
+    if (
+      replacement &&
+      !state.providers.some(
+        (p) =>
+          p.id !== id &&
+          p.id === replacement.providerId &&
+          p.models.some((model) => model.id === replacement.modelId),
+      )
+    )
+      throw new Error("请选择有效的替代模型");
+    const target = replacement ?? { providerId: "", modelId: "" };
+    const migrated = retargetReferences(
+      (item) => item.providerId === id,
+      target,
+    );
     bridge.removeProvider(id);
     state.providers = state.providers.filter((item) => item.id !== id);
+    return migrated.assistants + migrated.conversations;
   }
   function stop(id: string) {
     const active = state.active[id];
@@ -247,16 +298,37 @@ export function createChatStore(bridge: Bridge) {
     state.assistants = state.assistants.filter((item) => item.id !== id);
     if (state.assistantId === id) selectAssistant(state.assistants[0]!.id);
   }
-  function send(content: string, retryMessageId?: string) {
+  function send(
+    content: string,
+    retryMessageId?: string,
+    pending?: ConversationOverrides,
+  ) {
     if (state.fatalError) throw new Error("请先恢复数据库连接");
     let chat = conversation();
     const selected = assistant();
-    const providerId = chat?.providerId ?? selected?.providerId;
-    const modelId = chat?.modelId ?? selected?.modelId;
+    // Pending model/parameters only apply when this send creates the conversation.
+    const pendingModel =
+      !chat && pending?.providerId && pending?.modelId
+        ? { providerId: pending.providerId, modelId: pending.modelId }
+        : undefined;
+    const providerId =
+      chat?.providerId ?? pendingModel?.providerId ?? selected?.providerId;
+    const modelId = chat?.modelId ?? pendingModel?.modelId ?? selected?.modelId;
     const provider = state.providers.find((item) => item.id === providerId);
     if (!provider || !provider.models.some((model) => model.id === modelId))
       throw new Error("请先添加供应商并选择模型");
-    if (!chat) chat = newConversation();
+    const pendingParameters = chat ? undefined : pending?.parameters;
+    const invalid = validateParameters(
+      chat?.parameters ?? pendingParameters ?? defaultParameters(),
+      provider.protocol,
+    );
+    if (invalid) throw new Error(invalid);
+    if (!chat)
+      chat = newConversation(
+        pendingModel || pendingParameters
+          ? { ...pendingModel, parameters: pendingParameters }
+          : undefined,
+      );
     if (state.active[chat.id]) throw new Error("当前聊天正在生成回复");
     if (
       Object.values(state.unsaved).some(
@@ -267,12 +339,11 @@ export function createChatStore(bridge: Bridge) {
       )
     )
       throw new Error("当前聊天有未保存数据，请先重试保存");
-    const invalid = validateParameters(chat.parameters, provider.protocol);
-    if (invalid) throw new Error(invalid);
     if (!retryMessageId && !content.trim()) return;
     const chatId = chat.id;
     let user: Message;
     let reply: Message;
+    let autoTitle = false;
     if (retryMessageId) {
       const oldReply = state.messages.find(
         (item) =>
@@ -288,13 +359,8 @@ export function createChatStore(bridge: Bridge) {
       const latest = state.messages
         .filter((item) => item.conversationId === chatId)
         .at(-1);
-      if (
-        !oldReply ||
-        !oldUser ||
-        latest?.id !== oldReply.id ||
-        oldReply.status === "completed"
-      )
-        throw new Error("仅可重试最后一次未完成的回复");
+      if (!oldReply || !oldUser || latest?.id !== oldReply.id)
+        throw new Error("仅可重新生成最后一条回复");
       user = oldUser;
       reply = {
         ...oldReply,
@@ -311,6 +377,11 @@ export function createChatStore(bridge: Bridge) {
       const lastMessage = state.messages
         .filter((message) => message.conversationId === chatId)
         .at(-1);
+      // Only the first turn names the chat; a title the user renamed back stays put.
+      autoTitle = !state.messages.some(
+        (message) =>
+          message.conversationId === chatId && message.role === "user",
+      );
       const now = Math.max(Date.now(), (lastMessage?.createdAt ?? 0) + 1);
       user = {
         id: makeId(),
@@ -333,7 +404,7 @@ export function createChatStore(bridge: Bridge) {
       persist("message", user);
       state.messages.push(user, reply);
     }
-    if (chat.title === "新聊天")
+    if (autoTitle && chat.title === "新聊天")
       chat.title = user.content.replace(/\s+/g, " ").slice(0, 24);
     chat.updatedAt = Date.now();
     persistTerminal("conversation", chat);

@@ -249,6 +249,11 @@ function startRequest(provider, apiKey, input, onEvent, options = {}) {
           incoming.on("aborted", () =>
             fail("unexpected_eof", "连接中断，回复尚未完成"),
           );
+          // Some proxies drop the socket without emitting aborted or end.
+          incoming.on("close", () => {
+            if (settled || incoming.complete) return;
+            fail("unexpected_eof", "连接中断，回复尚未完成");
+          });
           incoming.on("error", (error) =>
             fail("network_error", `网络错误：${error.message}`),
           );

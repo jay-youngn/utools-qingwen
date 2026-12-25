@@ -5,13 +5,14 @@ import ParameterPanel from "../src/components/ParameterPanel.vue";
 import ProviderSettings from "../src/components/ProviderSettings.vue";
 import AssistantEditor from "../src/components/AssistantEditor.vue";
 import MessageBubble from "../src/components/MessageBubble.vue";
+import ConfirmDialog from "../src/components/ConfirmDialog.vue";
 import App from "../src/App.vue";
-import { defaultParameters } from "../src/domain";
+import { defaultParameters, modelValue } from "../src/domain";
 import { renderMarkdown } from "../src/markdown";
 import { createChatStore } from "../src/store";
 import { bridge, createPreviewBridge } from "../src/bridge";
 import type { GenerationEvent } from "../src/types";
-import { assistant, memoryBridge } from "./helpers";
+import { assistant, memoryBridge, provider } from "./helpers";
 
 describe("设置与消息界面", () => {
   it("自定义温度允许范围内任意小数，不受步长限制", async () => {
@@ -106,13 +107,15 @@ describe("设置与消息界面", () => {
         },
       },
     });
-    await wrapper.get("[data-copy-code]").trigger("click");
+    const codeCopy = wrapper.get("[data-copy-code]");
+    await codeCopy.trigger("click");
     expect(wrapper.emitted("copy")![0]).toEqual(["const x = 1\n"]);
+    expect(codeCopy.attributes("data-copied")).toBe("true");
     await wrapper.get("a").trigger("click");
     expect(wrapper.emitted("openLink")![0]).toEqual(["https://example.com"]);
     await wrapper
       .findAll("button")
-      .find((button) => button.text() === "重试")!
+      .find((button) => button.text() === "重新生成")!
       .trigger("click");
     expect(wrapper.emitted("retry")).toHaveLength(1);
     wrapper.unmount();
@@ -128,7 +131,7 @@ describe("安全边界与完整配置流程", () => {
     wrapper.unmount();
   });
   it("聊天列表三点菜单删除会话且不触发行选择", async () => {
-    const wrapper = mount(App);
+    const wrapper = mount(App, { attachTo: document.body });
     await wrapper.get(".new-chat").trigger("click");
     expect(wrapper.findAll(".conversation-row")).toHaveLength(1);
     const conversationId = wrapper.find(".conversation-row").classes();
@@ -136,12 +139,255 @@ describe("安全边界与完整配置流程", () => {
     await menuButton.trigger("click");
     expect(menuButton.attributes("aria-expanded")).toBe("true");
     expect(wrapper.get('[role="menuitem"]').text()).toContain("删除会话");
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     await wrapper.get('[role="menuitem"]').trigger("click");
-    expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
+    await nextTick();
+    await nextTick();
     expect(wrapper.find('[role="menu"]').exists()).toBe(false);
+    expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
+      "删除聊天",
+    );
+    const cancel = wrapper.get("[data-confirm-cancel]");
+    expect(document.activeElement).toBe(cancel.element);
+    await wrapper.get(".button.danger-solid").trigger("click");
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     expect(conversationId).toContain("active");
     wrapper.unmount();
+  });
+  it("聊天菜单在根层渲染，点击外侧或 Esc 关闭并把焦点还给触发按钮", async () => {
+    const wrapper = mount(App, { attachTo: document.body });
+    await wrapper.get(".new-chat").trigger("click");
+    const menuButton = wrapper.get(".conversation-menu-button");
+    await menuButton.trigger("click");
+    expect(wrapper.find(".app-shell > .conversation-menu").exists()).toBe(true);
+    expect(document.activeElement).toBe(
+      wrapper.get('[role="menuitem"]').element,
+    );
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await nextTick();
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
+    await menuButton.trigger("click");
+    expect(wrapper.find('[role="menu"]').exists()).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(menuButton.element);
+    wrapper.unmount();
+  });
+  it("顶栏更多菜单收纳重命名、系统提示词与删除聊天", async () => {
+    const wrapper = mount(App, { attachTo: document.body });
+    await wrapper.get(".new-chat").trigger("click");
+    await wrapper.get(".header-menu-button").trigger("click");
+    const items = wrapper.findAll('[role="menuitem"]');
+    expect(items.map((item) => item.text())).toEqual([
+      "查看系统提示词",
+      "重命名聊天",
+      "删除聊天",
+    ]);
+    expect(document.activeElement).toBe(items[0]!.element);
+    await items[1]!.trigger("click");
+    await nextTick();
+    await nextTick();
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
+    expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
+      "重命名聊天",
+    );
+    wrapper.unmount();
+  });
+  it("确认弹窗默认聚焦取消，Esc 关闭不执行确认", async () => {
+    const wrapper = mount(ConfirmDialog, {
+      props: { title: "删除聊天", message: "确认删除？" },
+      attachTo: document.body,
+    });
+    await nextTick();
+    await nextTick();
+    expect(document.activeElement).toBe(
+      wrapper.get("[data-confirm-cancel]").element,
+    );
+    await wrapper.get(".modal-backdrop").trigger("keydown", { key: "Escape" });
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    expect(wrapper.emitted("confirm")).toBeUndefined();
+    wrapper.unmount();
+  });
+  it("流式增量按节流刷新，终态立即输出完整文本", async () => {
+    vi.useFakeTimers();
+    try {
+      const base = {
+        id: "m2",
+        conversationId: "c",
+        turnId: "t",
+        role: "assistant" as const,
+        createdAt: 1,
+      };
+      const wrapper = mount(MessageBubble, {
+        props: {
+          assistantName: "助手",
+          message: { ...base, content: "半句", status: "generating" as const },
+        },
+      });
+      await wrapper.setProps({
+        message: { ...base, content: "半句继续", status: "generating" },
+      });
+      expect(wrapper.get(".markdown").text()).toBe("半句");
+      await vi.advanceTimersByTimeAsync(79);
+      expect(wrapper.get(".markdown").text()).toBe("半句");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wrapper.get(".markdown").text()).toContain("半句继续");
+      await wrapper.setProps({
+        message: { ...base, content: "半句继续完成", status: "generating" },
+      });
+      await wrapper.setProps({
+        message: { ...base, content: "半句继续完成。", status: "completed" },
+      });
+      expect(wrapper.get(".markdown").text()).toContain("半句继续完成。");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("无会话时选模型或改参数不创建空聊天，首次发送时带入", async () => {
+    const mock = memoryBridge({ conversations: [], messages: [] });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    const wrapper = mount(App);
+    const modelSelect = wrapper.get<HTMLSelectElement>(
+      'select[aria-label="聊天模型"]',
+    );
+    await modelSelect.setValue(modelValue(provider.id, "test-model"));
+    await wrapper.get('[title="设置当前聊天参数"]').trigger("click");
+    await wrapper.get('[aria-label="自定义模型温度"]').trigger("click");
+    await wrapper.get("form").trigger("submit");
+    expect(mock.bridge.save).not.toHaveBeenCalled();
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
+    expect(wrapper.get(".composer-caption").text()).toContain("流式输出");
+    await wrapper.get('[aria-label="输入消息"]').setValue("你好");
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    expect(mock.data.conversations).toHaveLength(1);
+    expect(mock.data.conversations[0]).toMatchObject({
+      providerId: provider.id,
+      modelId: "test-model",
+      parameters: { temperature: 1, stream: true },
+    });
+    expect(mock.latest().input.model).toBe("test-model");
+    wrapper.unmount();
+  });
+  it("删除供应商与助手走自绘确认框，取消不执行删除", async () => {
+    const mock = memoryBridge({
+      assistants: [
+        assistant,
+        { ...assistant, id: "assistant-2", name: "备用助手" },
+      ],
+    });
+    const store = createChatStore(mock.bridge);
+    const providerModal = mount(ProviderSettings, {
+      props: { store, preview: false },
+    });
+    await providerModal
+      .findAll("button")
+      .find((button) => button.text().includes("删除供应商"))!
+      .trigger("click");
+    expect(
+      providerModal.findAll('[role="dialog"]').at(-1)!.attributes("aria-label"),
+    ).toBe("删除供应商");
+    await providerModal.get("[data-confirm-cancel]").trigger("click");
+    expect(providerModal.findAll('[role="dialog"]')).toHaveLength(1);
+    expect(providerModal.get('[role="dialog"]').attributes("aria-label")).toBe(
+      "模型供应商",
+    );
+    expect(store.state.providers).toHaveLength(1);
+    providerModal.unmount();
+    const editor = mount(AssistantEditor, { props: { store, assistant } });
+    await editor
+      .findAll("button")
+      .find((button) => button.text().includes("删除助手"))!
+      .trigger("click");
+    expect(
+      editor.findAll('[role="dialog"]').at(-1)!.attributes("aria-label"),
+    ).toBe("删除助手");
+    await editor.get(".button.danger-solid").trigger("click");
+    expect(store.state.assistants).toHaveLength(1);
+    editor.unmount();
+  });
+  it("仅剩一个助手时删除按钮禁用", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(AssistantEditor, { props: { store, assistant } });
+    const button = wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("删除助手"))!;
+    expect(button.attributes("disabled")).toBeDefined();
+    expect(button.attributes("title")).toContain("至少保留一个助手");
+    expect(wrapper.find('[role="dialog"]').attributes("aria-label")).toBe(
+      "编辑助手",
+    );
+    wrapper.unmount();
+  });
+  it("供应商弹窗默认选中当前聊天使用的供应商，而不是列表第一个", () => {
+    const other = {
+      ...provider,
+      id: "provider-2",
+      name: "第二个供应商",
+      models: [{ id: "model-2", name: "模型二" }],
+    };
+    const mock = memoryBridge({ providers: [provider, other] });
+    const store = createChatStore(mock.bridge);
+    store.newConversation({ providerId: other.id, modelId: "model-2" });
+    const wrapper = mount(ProviderSettings, {
+      props: { store, preview: false },
+    });
+    expect(
+      wrapper.get<HTMLInputElement>('input[placeholder="例如：我的模型服务"]')
+        .element.value,
+    ).toBe("第二个供应商");
+    wrapper.unmount();
+  });
+  it("最后一条已完成的回复也提供重新生成", async () => {
+    const mock = memoryBridge();
+    const seed = createChatStore(mock.bridge);
+    seed.send("问题");
+    mock.latest().emit({ type: "done", status: "completed", text: "完整回复" });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    const wrapper = mount(App);
+    await wrapper.get(".conversation-item").trigger("click");
+    expect(
+      wrapper.findAll("button").some((button) => button.text() === "重新生成"),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+  it("删除被引用的供应商时可把助手与聊天改指向其他供应商的模型", async () => {
+    const other = {
+      ...provider,
+      id: "provider-2",
+      name: "新供应商",
+      models: [{ id: "new-model", name: "新模型" }],
+    };
+    const mock = memoryBridge({ providers: [provider, other] });
+    const store = createChatStore(mock.bridge);
+    store.newConversation();
+    const modal = mount(ProviderSettings, {
+      props: { store, preview: false },
+    });
+    await modal
+      .findAll("button")
+      .find((button) => button.text().includes("删除供应商"))!
+      .trigger("click");
+    const dialog = modal.findAll('[role="dialog"]').at(-1)!;
+    expect(dialog.text()).toContain("1 个助手和 1 个聊天");
+    await dialog.get("select").setValue(modelValue(other.id, "new-model"));
+    await modal.get(".button.danger-solid").trigger("click");
+    expect(store.state.providers.map((item) => item.id)).toEqual([other.id]);
+    expect(store.state.assistants[0]).toMatchObject({
+      providerId: other.id,
+      modelId: "new-model",
+    });
+    expect(mock.data.conversations[0]).toMatchObject({
+      providerId: other.id,
+      modelId: "new-model",
+    });
+    modal.unmount();
   });
   it("从侧栏连续创建多个助手，编辑后再次新建不会覆盖原助手，重载保留全部助手", async () => {
     const mock = memoryBridge();
@@ -234,6 +480,9 @@ describe("安全边界与完整配置流程", () => {
       "前缀 ![图片说明](https://example.com/image.png)",
     );
     expect(root.textContent?.trim()).toBe("前缀 图片说明");
+    const code = renderMarkdown("```js\nconst x = 1\n```");
+    expect(code).toContain("hljs-keyword");
+    expect(code).toContain("hljs-number");
   });
   it("浏览器预览拒绝保存真实 Key 或发请求", () => {
     const preview = createPreviewBridge();
