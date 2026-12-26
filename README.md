@@ -71,6 +71,7 @@ API 根地址示例：`https://api.example.com/v1`。插件保留路径前缀并
 - 流式增量仅更新内存，在用户发送、生成完成、停止、失败和配置保存时落库。写入失败显示「尚未保存」及重试按钮，保留内存文本。
 - 为满足 uTools 单文档不超过 1 MB 的限制，单条记录写入前检查 950,000 字节上限。超限会保留内存内容并提示复制备份，不静默裁剪。HTTP 响应限制为 16 MiB，无有效进展超时为 90 秒；流式请求的心跳注释不会延长等待。未收到完成事件时保留已生成文本并显示错误，不将其误标为成功。
 - Markdown 不执行原始 HTML，不自动加载远端图片；仅允许 HTTP(S)/邮件链接，由用户点击后打开。界面资源全部随插件打包。
+- 数据同步由 uTools 帐号的「数据同步」功能提供，插件不自行上传数据，也不提供独立的同步开关。如需避免云端备份，可在 uTools「帐号与数据」中关闭数据同步，或删除本插件已同步的数据；操作前请确认本机已保留所需的供应商配置、API Key 与聊天记录。
 - 删除操作有确认提示；删除助手会级联删除其聊天与消息，至少保留一个助手。
 
 ## 验证与结构
@@ -96,15 +97,16 @@ npm exec --yes --package=node@16.20.2 -- node tests/preload-runtime.cjs
 
 **preload 约束**：uTools 要求 preload 及其依赖保留清晰可读源码，不得打包、压缩或混淆。本项目将 `public/` 原样复制到 `dist/`，其中 `package.json` 显式设为 CommonJS，与开发工具使用的 ESM 配置分开。
 
-真实环境验收：在 uTools 导入构建目录后，使用自行配置的供应商分别验证流式/非流式、停止、隐藏再进入、切换聊天、重启恢复及 API Key 保存。浏览器与模拟测试不能代替真实供应商兼容性验收。
+真实环境验收：在 uTools 导入构建目录后，使用自行配置的供应商分别验证流式/非流式、停止、隐藏再进入、切换聊天、重启恢复、API Key 保存、跨设备同步后密钥缺失提示与发送拦截、搜索防抖及 CSP 下 logo 加载。浏览器与模拟测试不能代替真实供应商兼容性验收。
 
 ## 官方文档
 
-- [uTools 第一个插件](https://www.u-tools.cn/docs/developer/basic/first-plugin.html)
-- [plugin.json](https://www.u-tools.cn/docs/developer/information/plugin-json.html)
-- [preload 与 Node.js](https://www.u-tools.cn/docs/developer/information/preload.html)
-- [数据存储](https://www.u-tools.cn/docs/developer/utools-api/db.html)
-- [离线打包 UPXS](https://www.u-tools.cn/docs/developer/basic/offline-plugin.html)
+- [创建第一个插件应用](https://next.u-tools.cn/docs/getting-started/create-plugin.html)
+- [plugin.json 配置说明](https://www.u-tools.cn/docs/development/plugin-json.html)
+- [preload 桥接层](https://www.u-tools.cn/docs/development/preload.html)
+- [数据存储](https://www.u-tools.cn/docs/development/storage.html)
+- [数据库 API](https://www.u-tools.cn/docs/api-reference/db.html)
+- [离线打包 UPXS](https://u-tools.online/docs/developer/basic/offline-plugin.html)
 - [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
 - [Responses 流式事件](https://developers.openai.com/api/docs/guides/streaming-responses)
 - [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
