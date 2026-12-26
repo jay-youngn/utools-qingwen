@@ -312,6 +312,7 @@ export function createChatStore(bridge: Bridge) {
   function saveProvider(value: Provider, newKey?: string) {
     const cleaned = {
       ...value,
+      keyMissing: undefined,
       name: value.name.trim(),
       baseUrl: value.baseUrl.trim().replace(/\/+$/, ""),
       models: value.models.map((m) => ({

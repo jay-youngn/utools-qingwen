@@ -26,6 +26,7 @@ const fresh = (): Provider => ({
   models: [{ id: "", name: "" }],
   tokenField: "max_completion_tokens",
   hasApiKey: false,
+  keyMissing: false,
 });
 const form = reactive<Provider>(fresh());
 const key = ref(""),
@@ -67,10 +68,10 @@ const deleteMessage = computed(() => {
   return `供应商“${form.name}”正被 ${parts.join("和 ")} 使用。删除后这些引用会按下方选择处理：`;
 });
 function edit(provider?: Provider) {
-  Object.assign(
-    form,
-    provider ? JSON.parse(JSON.stringify(provider)) : fresh(),
-  );
+  Object.assign(form, {
+    ...fresh(),
+    ...(provider ? JSON.parse(JSON.stringify(provider)) : {}),
+  });
   key.value = "";
   error.value = "";
   saved.value = false;
@@ -248,6 +249,10 @@ function removeConfirmed() {
             ><input v-model="clearKey" type="checkbox" />清除已保存密钥</label
           >
         </div>
+        <p v-if="form.keyMissing" class="key-missing" role="status">
+          此供应商标记了已保存密钥，但本机加密存储中找不到它（密钥不随 uTools
+          云端同步）。请重新填写 API Key 并保存。
+        </p>
         <div class="section-label">
           <span>可用模型</span
           ><button

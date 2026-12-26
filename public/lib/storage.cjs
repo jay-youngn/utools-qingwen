@@ -228,6 +228,15 @@ function createStorage(utools) {
   function getSecret(id) {
     return secretStore().getItem(`${PREFIX}key/${id}`) || "";
   }
+  function keyMissing(provider) {
+    if (!provider.hasApiKey) return false;
+    try {
+      return !getSecret(provider.id);
+    } catch (_) {
+      // An unavailable crypto store also means no usable key on this device.
+      return true;
+    }
+  }
   function saveProvider(provider, newKey) {
     documentId("provider", provider.id);
     const previousKey = getSecret(provider.id);
@@ -267,7 +276,9 @@ function createStorage(utools) {
     load: () => {
       tryMigrate();
       return {
-        providers: list("provider"),
+        providers: list("provider").map((provider) =>
+          keyMissing(provider) ? { ...provider, keyMissing: true } : provider,
+        ),
         assistants: list("assistant"),
         conversations: list("conversation"),
       };

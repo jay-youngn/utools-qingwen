@@ -7,6 +7,8 @@ export interface Provider {
   models: { id: string; name: string }[];
   tokenField: "max_completion_tokens" | "max_tokens";
   hasApiKey: boolean;
+  /** Runtime-only flag: the saved doc marks a key, but this device has none. */
+  keyMissing?: boolean;
 }
 export interface Assistant {
   id: string;

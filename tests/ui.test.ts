@@ -99,6 +99,26 @@ describe("设置与消息界面", () => {
     expect(wrapper.text()).toContain("已保存");
     wrapper.unmount();
   });
+  it("供应商本机缺失密钥时显示提示，重新填写保存后消失", async () => {
+    const mock = memoryBridge({
+      providers: [{ ...provider, hasApiKey: true, keyMissing: true }],
+    });
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(ProviderSettings, {
+      props: { store, preview: false },
+    });
+    expect(wrapper.get(".key-missing").text()).toContain(
+      "本机加密存储中找不到",
+    );
+    await wrapper.get('input[type="password"]').setValue("sk-reentered");
+    await wrapper.get("form").trigger("submit");
+    expect(mock.bridge.saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ id: provider.id }),
+      "sk-reentered",
+    );
+    expect(wrapper.find(".key-missing").exists()).toBe(false);
+    wrapper.unmount();
+  });
   it("供应商测试连接展示成功与失败结果，并把表单与密钥传给存储层", async () => {
     const mock = memoryBridge();
     vi.mocked(mock.bridge.testConnection)

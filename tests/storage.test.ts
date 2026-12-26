@@ -57,6 +57,20 @@ describe("uTools 数据存储适配", () => {
     storage.saveProvider(provider, "");
     expect(storage.getSecret("p1")).toBe("");
   });
+  it("跨设备同步后标记本机缺失密钥，且不写入文档", () => {
+    const { storage, docs, secrets } = database();
+    storage.saveProvider({ id: "p1", name: "测试" }, "device-a-key");
+    secrets.clear();
+    const loaded = storage.load();
+    expect(loaded.providers[0]).toMatchObject({
+      hasApiKey: true,
+      keyMissing: true,
+    });
+    expect(JSON.stringify([...docs.values()])).not.toContain("keyMissing");
+    storage.saveProvider(loaded.providers[0], "device-b-key");
+    expect(storage.load().providers[0]).toMatchObject({ hasApiKey: true });
+    expect(storage.load().providers[0].keyMissing).toBeUndefined();
+  });
   it("写入正确 revision，消息独立落库", () => {
     const { storage, docs } = database();
     storage.save("assistant", { id: "a1", name: "助手" });
