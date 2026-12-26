@@ -30,6 +30,24 @@ describe("设置与消息界面", () => {
     });
     wrapper.unmount();
   });
+  it("清空自定义数值后恢复模型默认且可提交", async () => {
+    const wrapper = mount(ParameterPanel, {
+      props: { parameters: defaultParameters(), protocol: "responses" },
+    });
+    await wrapper.get('[aria-label="自定义模型温度"]').trigger("click");
+    await wrapper.get('input[aria-label="模型温度"]').setValue("0.5");
+    await wrapper.get('input[aria-label="模型温度"]').setValue("");
+    expect(
+      wrapper.get('[aria-label="自定义模型温度"]').attributes("aria-checked"),
+    ).toBe("false");
+    expect(wrapper.text()).toContain("模型默认");
+    expect(wrapper.get("form").element.checkValidity()).toBe(true);
+    await wrapper.get("form").trigger("submit");
+    expect(wrapper.emitted("save")![0]![0]).toMatchObject({
+      temperature: null,
+    });
+    wrapper.unmount();
+  });
   it("默认参数开关、0 条上下文和恢复默认", async () => {
     const wrapper = mount(ParameterPanel, {
       props: { parameters: defaultParameters(), protocol: "responses" },

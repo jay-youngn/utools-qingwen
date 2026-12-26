@@ -40,10 +40,8 @@ function number(
 ) {
   const input = event.target as HTMLInputElement;
   props.parameters[key] =
-    input.value === ""
-      ? key === "historyLimit"
-        ? null
-        : NaN
+    input.value === "" || !Number.isFinite(input.valueAsNumber)
+      ? null
       : input.valueAsNumber;
 }
 </script>
