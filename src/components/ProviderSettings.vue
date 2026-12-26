@@ -249,7 +249,11 @@ function removeConfirmed() {
             ><input v-model="clearKey" type="checkbox" />清除已保存密钥</label
           >
         </div>
-        <p v-if="form.keyMissing" class="key-missing" role="status">
+        <p
+          v-if="form.keyMissing && !clearKey"
+          class="key-missing"
+          role="status"
+        >
           此供应商标记了已保存密钥，但本机加密存储中找不到它（可能是云端同步尚未完成，或本地数据被清理）。请重新填写
           API Key 并保存。
         </p>

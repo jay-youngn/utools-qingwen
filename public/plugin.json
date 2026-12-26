@@ -6,7 +6,7 @@
   "features": [
     {
       "code": "ai-assistant",
-      "explain": "与你的 AI 助手对话",
+      "description": "与你的 AI 助手对话",
       "cmds": ["AI 助手", "AI 聊天", "模型对话"]
     }
   ]
