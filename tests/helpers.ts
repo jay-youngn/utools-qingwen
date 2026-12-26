@@ -4,6 +4,8 @@ import type {
   Bridge,
   GenerationEvent,
   GenerationRequest,
+  Message,
+  MessageHit,
   Provider,
   Snapshot,
 } from "../src/types";
@@ -28,13 +30,13 @@ export const assistant: Assistant = {
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
 export function memoryBridge(seed: Partial<Snapshot> = {}) {
-  const data: Snapshot = clone({
+  const data = clone({
     providers: [provider],
     assistants: [assistant],
     conversations: [],
     messages: [],
     ...seed,
-  });
+  }) as Snapshot & { messages: Message[] };
   const secrets = new Map<string, string>();
   const requests = new Map<
     string,
@@ -47,7 +49,44 @@ export function memoryBridge(seed: Partial<Snapshot> = {}) {
   };
   const bridge: Bridge = {
     mode: "utools",
-    load: vi.fn(() => clone(data)),
+    load: vi.fn(() => ({
+      providers: clone(data.providers),
+      assistants: clone(data.assistants),
+      conversations: clone(data.conversations),
+    })),
+    loadMessages: vi.fn((conversationId: string) =>
+      clone(
+        data.messages.filter((item) => item.conversationId === conversationId),
+      ),
+    ),
+    searchMessages: vi.fn((query: string): MessageHit[] => {
+      const needle = query.trim().toLowerCase();
+      if (!needle) return [];
+      const found = new Map<string, string>();
+      for (const message of data.messages) {
+        if (found.has(message.conversationId)) continue;
+        const content = message.content || "";
+        const index = content.toLowerCase().indexOf(needle);
+        if (index < 0) continue;
+        const start = Math.max(0, index - 18);
+        const end = Math.min(content.length, index + needle.length + 42);
+        found.set(
+          message.conversationId,
+          (start > 0 ? "…" : "") +
+            content.slice(start, end).replace(/\s+/g, " ").trim() +
+            (end < content.length ? "…" : ""),
+        );
+      }
+      return [...found].map(([conversationId, snippet]) => ({
+        conversationId,
+        snippet,
+      }));
+    }),
+    removeConversationMessages: vi.fn((conversationId: string) => {
+      for (let index = data.messages.length - 1; index >= 0; index--)
+        if (data.messages[index]!.conversationId === conversationId)
+          data.messages.splice(index, 1);
+    }),
     save: vi.fn<Bridge["save"]>((kind, value) => {
       const list = lists[kind] as { id: string }[];
       const index = list.findIndex((item) => item.id === value.id);
@@ -75,6 +114,7 @@ export function memoryBridge(seed: Partial<Snapshot> = {}) {
       if (i >= 0) data.providers.splice(i, 1);
       secrets.delete(id);
     }),
+    testConnection: vi.fn(async () => ({ ok: true, message: "连接成功" })),
     start: vi.fn((input, emit) => {
       requests.set(input.requestId, { input: clone(input), emit });
     }),

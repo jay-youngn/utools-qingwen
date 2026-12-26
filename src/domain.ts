@@ -15,6 +15,21 @@ export const defaultParameters = (): Parameters => ({
   stream: true,
   historyLimit: null,
 });
+/** Assistant-level defaults; missing or partial legacy values fall back field by field. */
+export function assistantParameters(assistant?: {
+  parameters?: Parameters;
+}): Parameters {
+  const defaults = defaultParameters();
+  const own = assistant?.parameters;
+  if (!own) return defaults;
+  return {
+    temperature: own.temperature ?? defaults.temperature,
+    topP: own.topP ?? defaults.topP,
+    maxTokens: own.maxTokens ?? defaults.maxTokens,
+    stream: own.stream ?? defaults.stream,
+    historyLimit: own.historyLimit ?? defaults.historyLimit,
+  };
+}
 export function createConversation(assistant: Assistant): Conversation {
   const now = Date.now();
   return {
@@ -24,7 +39,7 @@ export function createConversation(assistant: Assistant): Conversation {
     systemPrompt: assistant.systemPrompt,
     providerId: assistant.providerId,
     modelId: assistant.modelId,
-    parameters: defaultParameters(),
+    parameters: assistantParameters(assistant),
     createdAt: now,
     updatedAt: now,
   };

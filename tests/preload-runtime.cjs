@@ -44,7 +44,7 @@ async function verify() {
     false,
   );
   const { getEndpoint } = loadPreloadModule("protocol.cjs");
-  const { startRequest } = loadPreloadModule("transport.cjs");
+  const { startRequest, probeConnection } = loadPreloadModule("transport.cjs");
 
   for (const scheme of ["http", "https"]) {
     const url = getEndpoint(`${scheme}://127.0.0.1:1/v1`, "responses");
@@ -162,12 +162,24 @@ async function verify() {
         assert.equal(captured.body.model, "test-model");
         assert.equal(captured.body.stream, stream);
       }
+      const probed = await probeConnection(
+        {
+          baseUrl: `http://127.0.0.1:${server.address().port}/gateway/v1`,
+          protocol,
+          models: [{ id: "test-model" }],
+        },
+        "",
+        "test-model",
+        { timeoutMs: 3000 },
+      );
+      assert.equal(probed.ok, true, probed.message);
+      assert.equal(probed.message, "连接成功");
     }
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
   console.log(
-    `preload 兼容验证通过（Node ${process.versions.node}）：浏览器全局 URL、HTTP/HTTPS 请求构造、双协议流式/非流式真实 HTTP 请求。`,
+    `preload 兼容验证通过（Node ${process.versions.node}）：浏览器全局 URL、HTTP/HTTPS 请求构造、双协议流式/非流式真实 HTTP 请求与连接探测。`,
   );
 }
 

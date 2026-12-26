@@ -1,7 +1,7 @@
-import type { Bridge, Snapshot } from "./types";
+import type { Bridge, Message, Snapshot } from "./types";
 
 export function createPreviewBridge(): Bridge {
-  const data: Snapshot = {
+  const data: Snapshot & { messages: Message[] } = {
     providers: [],
     assistants: [],
     conversations: [],
@@ -15,7 +15,43 @@ export function createPreviewBridge(): Bridge {
   const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
   return {
     mode: "preview",
-    load: () => clone(data),
+    load: () => ({
+      providers: clone(data.providers),
+      assistants: clone(data.assistants),
+      conversations: clone(data.conversations),
+    }),
+    loadMessages: (conversationId) =>
+      clone(
+        data.messages.filter((item) => item.conversationId === conversationId),
+      ),
+    searchMessages(query) {
+      const needle = query.trim().toLowerCase();
+      if (!needle) return [];
+      const found = new Map<string, string>();
+      for (const message of data.messages) {
+        if (found.has(message.conversationId)) continue;
+        const content = message.content || "";
+        const index = content.toLowerCase().indexOf(needle);
+        if (index < 0) continue;
+        const start = Math.max(0, index - 18);
+        const end = Math.min(content.length, index + needle.length + 42);
+        found.set(
+          message.conversationId,
+          (start > 0 ? "…" : "") +
+            content.slice(start, end).replace(/\s+/g, " ").trim() +
+            (end < content.length ? "…" : ""),
+        );
+      }
+      return [...found].map(([conversationId, snippet]) => ({
+        conversationId,
+        snippet,
+      }));
+    },
+    removeConversationMessages(conversationId) {
+      for (let index = data.messages.length - 1; index >= 0; index--)
+        if (data.messages[index]!.conversationId === conversationId)
+          data.messages.splice(index, 1);
+    },
     save(kind, value) {
       const list = collections[kind] as { id: string }[];
       const index = list.findIndex((item) => item.id === value.id);
@@ -40,6 +76,11 @@ export function createPreviewBridge(): Bridge {
       const i = data.providers.findIndex((item) => item.id === id);
       if (i >= 0) data.providers.splice(i, 1);
     },
+    testConnection: () =>
+      Promise.resolve({
+        ok: false,
+        message: "浏览器预览不发送真实请求，请在 uTools 内测试连接",
+      }),
     start() {
       throw new Error("浏览器仅用于界面预览，请在 uTools 中连接模型并发送请求");
     },

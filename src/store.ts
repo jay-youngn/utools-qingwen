@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import {
+  assistantParameters,
   contextMessages,
   createConversation,
   defaultParameters,
@@ -10,10 +11,12 @@ import {
 import type {
   Assistant,
   Bridge,
+  ConnectionTestResult,
   Conversation,
   ConversationOverrides,
   GenerationEvent,
   Message,
+  MessageHit,
   ModelTarget,
   Provider,
   RecordKind,
@@ -22,6 +25,9 @@ import type {
 
 export function createChatStore(bridge: Bridge) {
   let initialized = false;
+  // Only conversations the user actually opened (plus active ones) keep their messages in memory.
+  const loadedConversations = new Set<string>();
+  let messageIndex: Map<string, Message[]> | null = null;
   const state = reactive({
     providers: [] as Provider[],
     assistants: [] as Assistant[],
@@ -40,6 +46,79 @@ export function createChatStore(bridge: Bridge) {
   function report(error: unknown) {
     state.error = error instanceof Error ? error.message : String(error);
   }
+  function invalidateMessages() {
+    messageIndex = null;
+  }
+  function messagesOf(conversationId: string): Message[] {
+    if (!messageIndex) {
+      const map = new Map<string, Message[]>();
+      for (const message of state.messages) {
+        let list = map.get(message.conversationId);
+        if (!list) map.set(message.conversationId, (list = []));
+        list.push(message);
+      }
+      messageIndex = map;
+    }
+    return messageIndex.get(conversationId) ?? [];
+  }
+  // An unmatched saved user message means the process ended before an assistant result was saved.
+  function recoverConversation(conversationId: string) {
+    const list = messagesOf(conversationId);
+    let created = false;
+    for (const user of list.filter((message) => message.role === "user")) {
+      if (
+        list.some(
+          (message) =>
+            message.turnId === user.turnId && message.role === "assistant",
+        )
+      )
+        continue;
+      const reply: Message = {
+        id: makeId(),
+        conversationId: user.conversationId,
+        turnId: user.turnId,
+        role: "assistant",
+        content: "",
+        status: "cancelled",
+        createdAt: user.createdAt + 1,
+        reason: "插件已关闭，生成中断",
+      };
+      state.messages.push(reply);
+      persistTerminal("message", reply);
+      created = true;
+    }
+    if (created) {
+      state.messages.sort((a, b) => a.createdAt - b.createdAt);
+      invalidateMessages();
+    }
+  }
+  function ensureLoaded(conversationId: string) {
+    if (!conversationId || loadedConversations.has(conversationId)) return;
+    loadedConversations.add(conversationId);
+    let incoming: Message[];
+    try {
+      incoming = bridge.loadMessages(conversationId);
+    } catch (error) {
+      loadedConversations.delete(conversationId);
+      throw error;
+    }
+    const existing = state.messages.filter(
+      (message) => message.conversationId === conversationId,
+    );
+    const existingIds = new Set(existing.map((message) => message.id));
+    const merged = [
+      ...incoming.filter((message) => !existingIds.has(message.id)),
+      ...existing,
+    ].sort((a, b) => a.createdAt - b.createdAt);
+    state.messages = [
+      ...state.messages.filter(
+        (message) => message.conversationId !== conversationId,
+      ),
+      ...merged,
+    ].sort((a, b) => a.createdAt - b.createdAt);
+    invalidateMessages();
+    recoverConversation(conversationId);
+  }
   function reload() {
     try {
       const snapshot = bridge.load();
@@ -50,6 +129,7 @@ export function createChatStore(bridge: Bridge) {
           systemPrompt: "你是一个乐于助人的 AI 助手。",
           providerId: "",
           modelId: "",
+          parameters: defaultParameters(),
           createdAt: Date.now(),
         };
         bridge.save("assistant", initial);
@@ -77,11 +157,18 @@ export function createChatStore(bridge: Bridge) {
         state.conversations,
         (c) => activeIds.has(c.id) || pendingIds.has(c.id),
       );
+      const stillExists = new Set(state.conversations.map((item) => item.id));
+      for (const id of [...loadedConversations])
+        if (!stillExists.has(id)) loadedConversations.delete(id);
+      const incomingMessages: Message[] = [];
+      for (const id of loadedConversations)
+        incomingMessages.push(...bridge.loadMessages(id));
       state.messages = merge(
-        snapshot.messages,
+        incomingMessages,
         state.messages,
         (m) => activeIds.has(m.conversationId) || pendingIds.has(m.id),
       ).sort((a, b) => a.createdAt - b.createdAt);
+      invalidateMessages();
       if (!state.assistants.some((item) => item.id === state.assistantId))
         state.assistantId = state.assistants[0]?.id || "";
       if (
@@ -92,12 +179,10 @@ export function createChatStore(bridge: Bridge) {
         )
       )
         state.conversationId = "";
+      for (const id of loadedConversations) recoverConversation(id);
       state.fatalError = false;
       state.error = "";
-      if (!initialized) {
-        recoverInterrupted();
-        initialized = true;
-      }
+      if (!initialized) initialized = true;
     } catch (error) {
       report(error);
       state.fatalError = true;
@@ -137,10 +222,17 @@ export function createChatStore(bridge: Bridge) {
   }
   function selectAssistant(id: string) {
     state.assistantId = id;
-    state.conversationId =
-      [...state.conversations]
-        .filter((item) => item.assistantId === id)
-        .sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id || "";
+    const latest = [...state.conversations]
+      .filter((item) => item.assistantId === id)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    state.conversationId = latest?.id || "";
+    if (latest) ensureLoaded(latest.id);
+  }
+  function selectConversation(id: string) {
+    const target = state.conversations.find((item) => item.id === id);
+    if (!target) throw new Error("聊天不存在");
+    state.conversationId = id;
+    ensureLoaded(id);
   }
   function newConversation(overrides?: ConversationOverrides) {
     if (state.fatalError) throw new Error("请先恢复数据库连接");
@@ -157,6 +249,8 @@ export function createChatStore(bridge: Bridge) {
     };
     persist("conversation", created);
     state.conversations.push(created);
+    loadedConversations.add(created.id);
+    // A brand new conversation has no messages yet, so there is nothing to load.
     state.conversationId = created.id;
     return state.conversations.find((item) => item.id === created.id)!;
   }
@@ -173,16 +267,19 @@ export function createChatStore(bridge: Bridge) {
   }
   function saveAssistant(value: Assistant) {
     if (!value.name.trim()) throw new Error("请输入助手名称");
+    const provider = state.providers.find((p) => p.id === value.providerId);
     if (
       value.providerId &&
-      !state.providers.some(
-        (p) =>
-          p.id === value.providerId &&
-          p.models.some((m) => m.id === value.modelId),
-      )
+      (!provider || !provider.models.some((m) => m.id === value.modelId))
     )
       throw new Error("请选择有效的默认模型");
-    const saved = { ...value, name: value.name.trim() };
+    const parameters = assistantParameters(value);
+    const invalid = validateParameters(
+      parameters,
+      provider?.protocol ?? "responses",
+    );
+    if (invalid) throw new Error(invalid);
+    const saved = { ...value, name: value.name.trim(), parameters };
     persist("assistant", saved);
     const index = state.assistants.findIndex((item) => item.id === saved.id);
     if (index < 0) state.assistants.push(saved);
@@ -269,20 +366,53 @@ export function createChatStore(bridge: Bridge) {
     state.providers = state.providers.filter((item) => item.id !== id);
     return migrated.assistants + migrated.conversations;
   }
+  async function testConnection(
+    provider: Provider,
+    apiKey: string | undefined,
+    model: string,
+  ): Promise<ConnectionTestResult> {
+    const cleaned: Provider = {
+      ...provider,
+      name: provider.name.trim() || "未命名供应商",
+      baseUrl: provider.baseUrl.trim().replace(/\/+$/, ""),
+      models: provider.models
+        .map((item) => ({
+          id: item.id.trim(),
+          name: item.name.trim() || item.id.trim(),
+        }))
+        .filter((item) => item.id),
+    };
+    const target = model.trim();
+    if (!target || !cleaned.models.some((item) => item.id === target))
+      return { ok: false, message: "请先填写至少一个模型 ID 再测试连接" };
+    if (!cleaned.baseUrl)
+      return { ok: false, message: "请先填写 API 根地址再测试连接" };
+    try {
+      return await bridge.testConnection({
+        provider: cleaned,
+        model: target,
+        apiKey,
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
   function stop(id: string) {
     const active = state.active[id];
     if (active) bridge.cancel(active.requestId);
   }
   function removeConversation(id: string) {
     stop(id);
-    const messages = state.messages.filter(
-      (item) => item.conversationId === id,
+    bridge.removeConversationMessages(id);
+    loadedConversations.delete(id);
+    for (const message of messagesOf(id)) delete state.unsaved[message.id];
+    state.messages = state.messages.filter(
+      (item) => item.conversationId !== id,
     );
-    for (const message of messages) {
-      bridge.remove("message", message.id);
-      delete state.unsaved[message.id];
-      state.messages = state.messages.filter((item) => item.id !== message.id);
-    }
+    invalidateMessages();
     bridge.remove("conversation", id);
     delete state.unsaved[id];
     state.conversations = state.conversations.filter((item) => item.id !== id);
@@ -298,6 +428,31 @@ export function createChatStore(bridge: Bridge) {
     state.assistants = state.assistants.filter((item) => item.id !== id);
     if (state.assistantId === id) selectAssistant(state.assistants[0]!.id);
   }
+  function searchConversations(assistantId: string, query: string) {
+    const needle = query.trim().toLowerCase();
+    const ids = new Set<string>();
+    const snippets = new Map<string, string>();
+    if (!needle) return { ids, snippets };
+    const own = new Set<string>();
+    for (const item of state.conversations) {
+      if (item.assistantId !== assistantId) continue;
+      own.add(item.id);
+      if (item.title.toLowerCase().includes(needle)) ids.add(item.id);
+    }
+    let hits: MessageHit[] = [];
+    try {
+      hits = bridge.searchMessages(needle);
+    } catch (error) {
+      report(error);
+    }
+    for (const hit of hits) {
+      if (!own.has(hit.conversationId)) continue;
+      ids.add(hit.conversationId);
+      if (hit.snippet && !snippets.has(hit.conversationId))
+        snippets.set(hit.conversationId, hit.snippet);
+    }
+    return { ids, snippets };
+  }
   function send(
     content: string,
     retryMessageId?: string,
@@ -305,6 +460,7 @@ export function createChatStore(bridge: Bridge) {
   ) {
     if (state.fatalError) throw new Error("请先恢复数据库连接");
     let chat = conversation();
+    if (chat) ensureLoaded(chat.id);
     const selected = assistant();
     // Pending model/parameters only apply when this send creates the conversation.
     const pendingModel =
@@ -319,7 +475,7 @@ export function createChatStore(bridge: Bridge) {
       throw new Error("请先添加供应商并选择模型");
     const pendingParameters = chat ? undefined : pending?.parameters;
     const invalid = validateParameters(
-      chat?.parameters ?? pendingParameters ?? defaultParameters(),
+      chat?.parameters ?? pendingParameters ?? assistantParameters(selected),
       provider.protocol,
     );
     if (invalid) throw new Error(invalid);
@@ -345,7 +501,8 @@ export function createChatStore(bridge: Bridge) {
     let reply: Message;
     let autoTitle = false;
     if (retryMessageId) {
-      const oldReply = state.messages.find(
+      const history = messagesOf(chatId);
+      const oldReply = history.find(
         (item) =>
           item.id === retryMessageId &&
           item.conversationId === chatId &&
@@ -353,12 +510,10 @@ export function createChatStore(bridge: Bridge) {
       );
       const oldUser =
         oldReply &&
-        state.messages.find(
+        history.find(
           (item) => item.turnId === oldReply.turnId && item.role === "user",
         );
-      const latest = state.messages
-        .filter((item) => item.conversationId === chatId)
-        .at(-1);
+      const latest = history.at(-1);
       if (!oldReply || !oldUser || latest?.id !== oldReply.id)
         throw new Error("仅可重新生成最后一条回复");
       user = oldUser;
@@ -370,18 +525,18 @@ export function createChatStore(bridge: Bridge) {
         reason: undefined,
       };
       // Remove the previous terminal result before retrying; a crash cannot resurrect it as the new answer.
-      bridge.remove("message", oldReply.id);
-      state.messages[state.messages.indexOf(oldReply)] = reply;
-    } else {
-      // Preserve conversation order after a clock adjustment or an immediate reply.
-      const lastMessage = state.messages
-        .filter((message) => message.conversationId === chatId)
-        .at(-1);
-      // Only the first turn names the chat; a title the user renamed back stays put.
-      autoTitle = !state.messages.some(
-        (message) =>
-          message.conversationId === chatId && message.role === "user",
+      bridge.remove("message", oldReply.id, oldReply.conversationId);
+      const position = state.messages.findIndex(
+        (item) => item.id === oldReply.id,
       );
+      if (position >= 0) state.messages[position] = reply;
+      invalidateMessages();
+    } else {
+      const history = messagesOf(chatId);
+      // Preserve conversation order after a clock adjustment or an immediate reply.
+      const lastMessage = history.at(-1);
+      // Only the first turn names the chat; a title the user renamed back stays put.
+      autoTitle = !history.some((message) => message.role === "user");
       const now = Math.max(Date.now(), (lastMessage?.createdAt ?? 0) + 1);
       user = {
         id: makeId(),
@@ -403,6 +558,7 @@ export function createChatStore(bridge: Bridge) {
       };
       persist("message", user);
       state.messages.push(user, reply);
+      invalidateMessages();
     }
     if (autoTitle && chat.title === "新聊天")
       chat.title = user.content.replace(/\s+/g, " ").slice(0, 24);
@@ -416,7 +572,7 @@ export function createChatStore(bridge: Bridge) {
     };
     function receive(event: GenerationEvent) {
       if (state.active[chatId]?.requestId !== requestId) return;
-      const message = state.messages.find((item) => item.id === reply.id);
+      const message = messagesOf(chatId).find((item) => item.id === reply.id);
       if (!message) return;
       if (event.type === "delta") {
         message.content += event.text;
@@ -448,7 +604,7 @@ export function createChatStore(bridge: Bridge) {
           model: modelId!,
           instructions: chat.systemPrompt,
           messages: contextMessages(
-            state.messages,
+            messagesOf(chatId),
             user,
             chat.parameters.historyLimit,
           ),
@@ -466,33 +622,6 @@ export function createChatStore(bridge: Bridge) {
       });
     }
   }
-  // An unmatched saved user message means the process ended before an assistant result was saved.
-  function recoverInterrupted() {
-    for (const user of [...state.messages].filter(
-      (message) => message.role === "user",
-    )) {
-      if (
-        state.messages.some(
-          (message) =>
-            message.turnId === user.turnId && message.role === "assistant",
-        )
-      )
-        continue;
-      const reply: Message = {
-        id: makeId(),
-        conversationId: user.conversationId,
-        turnId: user.turnId,
-        role: "assistant",
-        content: "",
-        status: "cancelled",
-        createdAt: user.createdAt + 1,
-        reason: "插件已关闭，生成中断",
-      };
-      state.messages.push(reply);
-      persistTerminal("message", reply);
-    }
-    state.messages.sort((a, b) => a.createdAt - b.createdAt);
-  }
   reload();
   return {
     state,
@@ -502,11 +631,14 @@ export function createChatStore(bridge: Bridge) {
     assistant,
     conversation,
     selectAssistant,
+    selectConversation,
     newConversation,
     updateConversation,
     saveAssistant,
     saveProvider,
     removeProvider,
+    testConnection,
+    searchConversations,
     removeConversation,
     removeAssistant,
     send,

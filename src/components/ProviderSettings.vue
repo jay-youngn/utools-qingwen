@@ -8,6 +8,8 @@ import {
   Check,
   Eye,
   EyeOff,
+  Activity,
+  AlertCircle,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
@@ -33,6 +35,14 @@ const key = ref(""),
   showKey = ref(false),
   confirming = ref(false),
   clearKey = ref(false);
+const testing = ref(false);
+const testResult = ref<{ ok: boolean; message: string } | null>(null);
+let testRun = 0;
+function resetTest() {
+  testRun++;
+  testing.value = false;
+  testResult.value = null;
+}
 const references = ref({ assistants: 0, conversations: 0 });
 const replacement = ref("");
 const referenceCount = computed(
@@ -67,6 +77,32 @@ function edit(provider?: Provider) {
   savedNote.value = "";
   showKey.value = false;
   clearKey.value = false;
+  resetTest();
+}
+async function testConnection() {
+  if (testing.value) return;
+  const run = ++testRun;
+  error.value = "";
+  saved.value = false;
+  testResult.value = null;
+  const model = form.models.map((item) => item.id.trim()).find(Boolean) || "";
+  if (!model) {
+    error.value = "请先填写至少一个模型 ID 再测试连接";
+    return;
+  }
+  if (!form.baseUrl.trim()) {
+    error.value = "请先填写 API 根地址再测试连接";
+    return;
+  }
+  testing.value = true;
+  const result = await props.store.testConnection(
+    JSON.parse(JSON.stringify(form)),
+    clearKey.value ? "" : key.value || undefined,
+    model,
+  );
+  if (run !== testRun) return;
+  testing.value = false;
+  testResult.value = result;
 }
 function activeProvider() {
   const preferredId =
@@ -262,6 +298,17 @@ function removeConfirmed() {
             >根据供应商接口选择；仅在聊天开启最大 Token 自定义时发送。</small
           ></label
         >
+        <p
+          v-if="testResult"
+          class="test-result"
+          :class="{ ok: testResult.ok }"
+          role="status"
+        >
+          <Check v-if="testResult.ok" :size="14" /><AlertCircle
+            v-else
+            :size="14"
+          /><span>{{ testResult.message }}</span>
+        </p>
       </form>
     </div>
     <template #footer>
@@ -277,6 +324,16 @@ function removeConfirmed() {
         ><span v-if="saved" class="saved"
           ><Check :size="14" />{{ savedNote || "已保存" }}</span
         >
+        <button
+          type="button"
+          class="button"
+          :disabled="testing"
+          @click="testConnection"
+        >
+          <Activity :size="14" :class="{ spinning: testing }" />{{
+            testing ? "测试中…" : "测试连接"
+          }}
+        </button>
         <button class="button primary" type="submit" form="provider-form">
           保存供应商
         </button>

@@ -98,6 +98,97 @@ describe("uTools 数据存储适配", () => {
     storage.removeProvider("p1");
     expect(secrets.size).toBe(0);
   });
+  it("消息按会话分键，按需加载、搜索并整会话删除", () => {
+    const { storage, docs } = database();
+    storage.save("message", {
+      id: "m1",
+      conversationId: "c1",
+      role: "user",
+      content: "你好 world",
+    });
+    storage.save("message", {
+      id: "m2",
+      conversationId: "c1",
+      role: "assistant",
+      content: "你好 again",
+    });
+    storage.save("message", {
+      id: "m3",
+      conversationId: "c2",
+      role: "user",
+      content: "另一个会话",
+    });
+    expect(docs.has("simple-ai/message/c1/m1")).toBe(true);
+    expect("messages" in storage.load()).toBe(false);
+    expect(
+      storage
+        .listMessages("c1")
+        .map((item: any) => item.id)
+        .sort(),
+    ).toEqual(["m1", "m2"]);
+    const hits = storage.searchMessages("你好");
+    expect(hits).toEqual([
+      { conversationId: "c1", snippet: expect.stringContaining("你好") },
+    ]);
+    storage.save("message", {
+      id: "m1",
+      conversationId: "c1",
+      role: "user",
+      content: "更新后的你好",
+    });
+    expect(
+      storage.listMessages("c1").find((item: any) => item.id === "m1").content,
+    ).toBe("更新后的你好");
+    storage.remove("message", "m1", "c1");
+    expect(storage.listMessages("c1").map((item: any) => item.id)).toEqual([
+      "m2",
+    ]);
+    storage.removeConversationMessages("c1");
+    expect(storage.listMessages("c1")).toEqual([]);
+    expect(storage.listMessages("c2")).toHaveLength(1);
+  });
+  it("旧版平铺消息文档迁移到会话目录且只迁移一次", () => {
+    const { storage, docs, utools } = database();
+    const seed = (id: string, conversationId: string, content: string) => ({
+      _id: `simple-ai/message/${id}`,
+      _rev: "1",
+      schemaVersion: 1,
+      value: {
+        id,
+        conversationId,
+        role: "user",
+        content,
+        status: "completed",
+        createdAt: 1,
+      },
+    });
+    docs.set("simple-ai/message/m1", seed("m1", "c1", "旧消息"));
+    docs.set("simple-ai/message/m2", seed("m2", "c2", "另一个旧消息"));
+    expect(storage.listMessages("c1").map((item: any) => item.id)).toEqual([
+      "m1",
+    ]);
+    expect(docs.has("simple-ai/message/c1/m1")).toBe(true);
+    expect(docs.has("simple-ai/message/m1")).toBe(false);
+    expect(utools.db.put).toHaveBeenCalledWith(
+      expect.not.objectContaining({ _rev: expect.anything() }),
+    );
+    expect(storage.listMessages("c2").map((item: any) => item.id)).toEqual([
+      "m2",
+    ]);
+    expect(storage.searchMessages("另一个")).toEqual([
+      { conversationId: "c2", snippet: "另一个旧消息" },
+    ]);
+    const fullScans = () =>
+      vi
+        .mocked(utools.db.allDocs)
+        .mock.calls.filter(([prefix]) => prefix === "simple-ai/message/")
+        .length;
+    const scans = fullScans();
+    storage.listMessages("c1");
+    storage.listMessages("c2");
+    expect(fullScans()).toBe(scans);
+    expect(utools.db.get("simple-ai/meta/message-scope")).toBeTruthy();
+  });
 });
 
 describe("preload 生命周期", () => {
@@ -160,6 +251,56 @@ describe("preload 生命周期", () => {
     expect(nativeOpen).toHaveBeenCalledWith("https://example.com");
     expect(electronOpen).not.toHaveBeenCalled();
     expect(typeof window.aiAssistant.openExternal).toBe("function");
+  });
+  it("连接测试复用已保存密钥、支持显式新密钥并返回失败结果", async () => {
+    const mock = database();
+    const provider = {
+      id: "p1",
+      name: "测试",
+      baseUrl: "http://127.0.0.1:1/v1",
+      protocol: "responses",
+      models: [{ id: "m1" }],
+    };
+    mock.storage.saveProvider(provider, "saved-key");
+    const probe = vi.fn(async () => ({ ok: true, message: "连接成功" }));
+    const window: any = {};
+    runInNewContext(
+      readFileSync(new URL("../public/preload.js", import.meta.url), "utf8"),
+      {
+        utools: {
+          ...mock.utools,
+          onPluginEnter: () => {},
+          onPluginOut: () => {},
+        },
+        window,
+        require: (path: string) =>
+          path.includes("storage")
+            ? { createStorage }
+            : {
+                startRequest: vi.fn(() => ({ cancel: vi.fn() })),
+                probeConnection: probe,
+              },
+      },
+    );
+    expect(
+      await window.aiAssistant.testConnection({ provider, model: "m1" }),
+    ).toEqual({ ok: true, message: "连接成功" });
+    expect(probe).toHaveBeenLastCalledWith(provider, "saved-key", "m1");
+    await window.aiAssistant.testConnection({
+      provider,
+      model: "m1",
+      apiKey: "typed-key",
+    });
+    expect(probe).toHaveBeenLastCalledWith(provider, "typed-key", "m1");
+    await window.aiAssistant.testConnection({
+      provider,
+      model: "m1",
+      apiKey: "",
+    });
+    expect(probe).toHaveBeenLastCalledWith(provider, "", "m1");
+    expect(
+      await window.aiAssistant.testConnection({ provider: null, model: "m1" }),
+    ).toMatchObject({ ok: false });
   });
   it("缺少 shellOpenExternal 时回退到 electron.shell", () => {
     const opened: string[] = [];

@@ -34,6 +34,7 @@ describe("聊天状态与持久化", () => {
     const mock = memoryBridge();
     const original = createChatStore(mock.bridge);
     original.send("中断问题");
+    const chatId = original.state.conversationId;
     vi.mocked(mock.bridge.load).mockImplementationOnce(() => {
       throw new Error("数据库暂不可用");
     });
@@ -42,6 +43,8 @@ describe("聊天状态与持久化", () => {
     reopened.reload();
     expect(reopened.state.fatalError).toBe(false);
     expect(reopened.state.error).toBe("");
+    expect(reopened.state.messages).toHaveLength(0);
+    reopened.selectConversation(chatId);
     expect(reopened.state.messages.at(-1)!.status).toBe("cancelled");
   });
   it("提示词修改仅影响新聊天，模型切换保留参数", () => {
@@ -128,7 +131,7 @@ describe("聊天状态与持久化", () => {
     const chat = store.newConversation();
     store.send("中断的问题");
     const reopened = createChatStore(mock.bridge);
-    reopened.state.conversationId = chat.id;
+    reopened.selectConversation(chat.id);
     expect(reopened.state.messages.at(-1)!.status).toBe("cancelled");
     reopened.send("", reopened.state.messages.at(-1)!.id);
     expect(mock.latest().input.instructions).toBe(assistant.systemPrompt);
@@ -352,5 +355,140 @@ describe("聊天状态与持久化", () => {
     expect(created.modelId).toBe("test-model");
     expect(created.parameters.stream).toBe(false);
     expect(mock.data.conversations).toHaveLength(1);
+  });
+  it("消息按会话懒加载，搜索命中标题与内容，删除未打开的会话也清空消息", () => {
+    const conversation = (
+      id: string,
+      title: string,
+      assistantId = assistant.id,
+    ) => ({
+      id,
+      assistantId,
+      title,
+      systemPrompt: "提示词",
+      providerId: provider.id,
+      modelId: "test-model",
+      parameters: defaultParameters(),
+      createdAt: 1,
+      updatedAt: 10,
+    });
+    const turn = (
+      turnId: string,
+      conversationId: string,
+      question: string,
+      answer: string,
+    ) => [
+      {
+        id: `${turnId}-u`,
+        conversationId,
+        turnId,
+        role: "user" as const,
+        content: question,
+        status: "completed" as const,
+        createdAt: 1,
+      },
+      {
+        id: `${turnId}-a`,
+        conversationId,
+        turnId,
+        role: "assistant" as const,
+        content: answer,
+        status: "completed" as const,
+        createdAt: 2,
+      },
+    ];
+    const mock = memoryBridge({
+      assistants: [
+        assistant,
+        { ...assistant, id: "assistant-2", name: "另一助手" },
+      ],
+      conversations: [
+        conversation("c1", "旅行计划"),
+        conversation("c2", "代码评审", "assistant-2"),
+      ],
+      messages: [
+        ...turn("t1", "c1", "想去杭州看西湖", "西湖很不错"),
+        ...turn("t2", "c2", "帮我看看函数", "函数没问题"),
+      ],
+    });
+    const store = createChatStore(mock.bridge);
+    expect(mock.bridge.loadMessages).not.toHaveBeenCalled();
+    expect(store.state.messages).toHaveLength(0);
+    store.selectConversation("c1");
+    expect(mock.bridge.loadMessages).toHaveBeenCalledWith("c1");
+    expect(mock.bridge.loadMessages).toHaveBeenCalledTimes(1);
+    expect(store.state.messages.map((item) => item.id)).toEqual([
+      "t1-u",
+      "t1-a",
+    ]);
+    expect(store.searchConversations(assistant.id, "旅行").ids.has("c1")).toBe(
+      true,
+    );
+    expect(
+      store.searchConversations(assistant.id, "西湖").snippets.get("c1"),
+    ).toContain("西湖");
+    expect(store.searchConversations(assistant.id, "函数").ids.size).toBe(0);
+    expect(store.searchConversations("assistant-2", "函数").ids.has("c2")).toBe(
+      true,
+    );
+    store.removeConversation("c2");
+    expect(mock.data.messages.map((item) => item.id)).toEqual(["t1-u", "t1-a"]);
+    expect(mock.bridge.removeConversationMessages).toHaveBeenCalledWith("c2");
+  });
+  it("助手默认参数用于新聊天，校验失败拒绝保存且不影响已有聊天", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const translator = {
+      ...store.state.assistants[0]!,
+      parameters: {
+        ...defaultParameters(),
+        historyLimit: 0,
+        stream: false,
+      },
+    };
+    store.saveAssistant(translator);
+    expect(mock.data.assistants[0]!.parameters).toMatchObject({
+      historyLimit: 0,
+      stream: false,
+    });
+    const first = store.newConversation();
+    expect(first.parameters).toMatchObject({
+      historyLimit: 0,
+      stream: false,
+    });
+    // 修改助手默认只影响之后新建的聊天
+    store.saveAssistant({
+      ...translator,
+      parameters: { ...defaultParameters(), historyLimit: 2 },
+    });
+    expect(store.conversation()!.parameters.historyLimit).toBe(0);
+    const second = store.newConversation();
+    expect(second.parameters.historyLimit).toBe(2);
+    // 聊天内改参数不改助手默认
+    store.updateConversation({
+      ...second,
+      parameters: { ...second.parameters, historyLimit: 5 },
+    });
+    expect(mock.data.assistants[0]!.parameters?.historyLimit).toBe(2);
+    // 非法默认参数拒绝保存
+    expect(() =>
+      store.saveAssistant({
+        ...translator,
+        parameters: { ...defaultParameters(), temperature: 3 },
+      }),
+    ).toThrow("模型温度");
+  });
+  it("无会话发送按助手默认参数校验，非法时不创建聊天", () => {
+    const mock = memoryBridge({
+      assistants: [
+        {
+          ...assistant,
+          parameters: { ...defaultParameters(), maxTokens: 8 },
+        },
+      ],
+    });
+    const store = createChatStore(mock.bridge);
+    expect(() => store.send("你好")).toThrow("最大 Token 数");
+    expect(mock.data.conversations).toHaveLength(0);
   });
 });

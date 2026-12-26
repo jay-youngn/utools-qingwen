@@ -10,7 +10,10 @@ import { createRequire } from "node:module";
 import { StringDecoder } from "node:string_decoder";
 import type { GenerationEvent, Protocol } from "../src/types";
 const require = createRequire(import.meta.url);
-const { startRequest } = require("../public/lib/transport.cjs");
+const {
+  startRequest,
+  probeConnection,
+} = require("../public/lib/transport.cjs");
 const { SSEParser } = require("../public/lib/sse.cjs");
 const servers: Server[] = [];
 const parameters = {
@@ -418,5 +421,96 @@ describe("原生 HTTP 集成", () => {
     expect(
       await run(url, "responses", false, { maxBytes: 20 }).done,
     ).toMatchObject({ type: "error", error: { code: "response_too_large" } });
+  });
+  it("连接测试只发送最小非流式请求并识别成功", async () => {
+    let captured: any;
+    const url = await endpoint((req, res, body) => {
+      captured = {
+        path: req.url,
+        authorization: req.headers.authorization,
+        body,
+      };
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify(
+          req.url!.endsWith("/responses")
+            ? {
+                status: "incomplete",
+                incomplete_details: { reason: "max_output_tokens" },
+                output: [],
+              }
+            : {
+                choices: [
+                  { message: { content: "" }, finish_reason: "length" },
+                ],
+              },
+        ),
+      );
+    });
+    const provider = {
+      baseUrl: url,
+      protocol: "responses",
+      models: [{ id: "test-model" }],
+      tokenField: "max_completion_tokens",
+    };
+    expect(
+      await probeConnection(provider, "synthetic-secret", "test-model", {
+        timeoutMs: 2000,
+      }),
+    ).toEqual({ ok: true, message: "连接成功" });
+    expect(captured.authorization).toBe("Bearer synthetic-secret");
+    expect(captured.path).toBe("/prefix/v1/responses");
+    expect(captured.body).toMatchObject({
+      model: "test-model",
+      stream: false,
+      max_output_tokens: 16,
+      instructions: "",
+      store: false,
+    });
+    expect(captured.body.input).toEqual([{ role: "user", content: "ping" }]);
+    const chat = await probeConnection(
+      { ...provider, protocol: "chat-completions" },
+      "",
+      "test-model",
+      { timeoutMs: 2000 },
+    );
+    expect(chat).toEqual({ ok: true, message: "连接成功" });
+    expect(captured.authorization).toBeUndefined();
+    expect(captured.body).toMatchObject({
+      max_completion_tokens: 1,
+      stream: false,
+    });
+    expect(captured.body.messages).toEqual([{ role: "user", content: "ping" }]);
+    const missing = await probeConnection(provider, "", "other-model", {
+      timeoutMs: 2000,
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.message).toContain("所选模型不存在");
+  });
+  it("连接测试返回可读的 HTTP 错误并隐藏密钥", async () => {
+    const url = await endpoint((_req, res) => {
+      res.statusCode = 401;
+      res.end(
+        JSON.stringify({
+          error: {
+            message: "Incorrect API key provided: synthetic-secret",
+          },
+        }),
+      );
+    });
+    const result = await probeConnection(
+      {
+        baseUrl: url,
+        protocol: "responses",
+        models: [{ id: "test-model" }],
+      },
+      "synthetic-secret",
+      "test-model",
+      { timeoutMs: 2000 },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("认证失败");
+    expect(result.message).toContain("[已隐藏密钥]");
+    expect(result.message).not.toContain("synthetic-secret");
   });
 });

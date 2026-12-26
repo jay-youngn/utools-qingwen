@@ -14,6 +14,8 @@ export interface Assistant {
   systemPrompt: string;
   providerId: string;
   modelId: string;
+  /** Defaults for new conversations; older records omit it and fall back to system defaults. */
+  parameters?: Parameters;
   createdAt: number;
 }
 export interface Parameters {
@@ -61,7 +63,22 @@ export interface Snapshot {
   providers: Provider[];
   assistants: Assistant[];
   conversations: Conversation[];
-  messages: Message[];
+  /** Older bridges returned every message here; storage now loads them lazily. */
+  messages?: Message[];
+}
+export interface MessageHit {
+  conversationId: string;
+  snippet: string;
+}
+export interface ConnectionTestInput {
+  provider: Provider;
+  model: string;
+  /** undefined keeps the saved encrypted key; "" tests without a key. */
+  apiKey?: string;
+}
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
 }
 export type RecordKind = "assistant" | "conversation" | "message";
 export type RecordValue = Assistant | Conversation | Message;
@@ -86,10 +103,14 @@ export type GenerationEvent =
 export interface Bridge {
   mode: "utools" | "preview";
   load(): Snapshot;
+  loadMessages(conversationId: string): Message[];
+  searchMessages(query: string): MessageHit[];
+  removeConversationMessages(conversationId: string): void;
   save(kind: RecordKind, value: RecordValue): void;
-  remove(kind: RecordKind, id: string): void;
+  remove(kind: RecordKind, id: string, conversationId?: string): void;
   saveProvider(provider: Provider, newKey?: string): Provider;
   removeProvider(id: string): void;
+  testConnection(input: ConnectionTestInput): Promise<ConnectionTestResult>;
   start(
     input: GenerationRequest,
     callback: (event: GenerationEvent) => void,

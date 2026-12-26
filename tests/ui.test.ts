@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import ParameterPanel from "../src/components/ParameterPanel.vue";
 import ProviderSettings from "../src/components/ProviderSettings.vue";
@@ -80,6 +80,41 @@ describe("设置与消息界面", () => {
     expect(wrapper.text()).toContain("已保存");
     wrapper.unmount();
   });
+  it("供应商测试连接展示成功与失败结果，并把表单与密钥传给存储层", async () => {
+    const mock = memoryBridge();
+    vi.mocked(mock.bridge.testConnection)
+      .mockResolvedValueOnce({ ok: false, message: "认证失败，请检查 API Key" })
+      .mockResolvedValueOnce({ ok: true, message: "连接成功" });
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(ProviderSettings, {
+      props: { store, preview: false },
+      attachTo: document.body,
+    });
+    const testButton = () =>
+      wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("测试连接"))!;
+    await testButton().trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".test-result").text()).toContain("认证失败");
+    expect(wrapper.get(".test-result").classes()).not.toContain("ok");
+    expect(mock.bridge.testConnection).toHaveBeenLastCalledWith({
+      provider: expect.objectContaining({
+        id: provider.id,
+        baseUrl: provider.baseUrl,
+      }),
+      model: "test-model",
+      apiKey: undefined,
+    });
+    await wrapper.get('input[type="password"]').setValue("sk-new");
+    await testButton().trigger("click");
+    await flushPromises();
+    expect(mock.bridge.testConnection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ apiKey: "sk-new", model: "test-model" }),
+    );
+    expect(wrapper.get(".test-result.ok").text()).toContain("连接成功");
+    wrapper.unmount();
+  });
   it("助手编辑明确提示快照语义", async () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
@@ -138,8 +173,13 @@ describe("安全边界与完整配置流程", () => {
     const menuButton = wrapper.find(".conversation-menu-button");
     await menuButton.trigger("click");
     expect(menuButton.attributes("aria-expanded")).toBe("true");
-    expect(wrapper.get('[role="menuitem"]').text()).toContain("删除会话");
-    await wrapper.get('[role="menuitem"]').trigger("click");
+    const menuItems = wrapper.findAll('[role="menuitem"]');
+    expect(menuItems.map((item) => item.text())).toEqual([
+      "重命名聊天",
+      "查看系统提示词",
+      "删除会话",
+    ]);
+    await menuItems[2]!.trigger("click");
     await nextTick();
     await nextTick();
     expect(wrapper.find('[role="menu"]').exists()).toBe(false);
@@ -348,6 +388,9 @@ describe("安全边界与完整配置流程", () => {
     seed.send("问题");
     mock.latest().emit({ type: "done", status: "completed", text: "完整回复" });
     vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
     vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
     vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
     const wrapper = mount(App);
@@ -484,12 +527,16 @@ describe("安全边界与完整配置流程", () => {
     expect(code).toContain("hljs-keyword");
     expect(code).toContain("hljs-number");
   });
-  it("浏览器预览拒绝保存真实 Key 或发请求", () => {
+  it("浏览器预览拒绝保存真实 Key 或发请求", async () => {
     const preview = createPreviewBridge();
     expect(() =>
       preview.saveProvider({ id: "p" } as any, "synthetic-secret"),
     ).toThrow("不保存 API Key");
     expect(() => preview.start({} as any, vi.fn())).toThrow("界面预览");
+    await expect(preview.testConnection({} as any)).resolves.toMatchObject({
+      ok: false,
+      message: expect.stringContaining("浏览器预览"),
+    });
   });
   it("从空配置添加供应商、选择模型并打开聊天参数", async () => {
     const wrapper = mount(App);
@@ -518,6 +565,223 @@ describe("安全边界与完整配置流程", () => {
     expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
       "聊天参数",
     );
+    wrapper.unmount();
+  });
+  const seedConversation = (
+    id: string,
+    title: string,
+    updatedAt: number,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    id,
+    assistantId: assistant.id,
+    title,
+    systemPrompt: "提示词",
+    providerId: provider.id,
+    modelId: "test-model",
+    parameters: defaultParameters(),
+    createdAt: 1,
+    updatedAt,
+    ...extra,
+  });
+  const seedMessage = (
+    id: string,
+    conversationId: string,
+    content: string,
+    role: "user" | "assistant" = "user",
+    createdAt = 1,
+    turnId = `turn-${id}`,
+  ) => ({
+    id,
+    conversationId,
+    turnId,
+    role,
+    content,
+    status: "completed" as const,
+    createdAt,
+  });
+  it("侧栏搜索按标题和消息内容过滤并展示摘要", async () => {
+    const mock = memoryBridge({
+      conversations: [
+        seedConversation("c1", "旅行计划", 20),
+        seedConversation("c2", "代码评审", 10),
+      ],
+      messages: [
+        seedMessage("m1", "c1", "想去杭州看西湖"),
+        seedMessage("m2", "c2", "帮我看看函数"),
+      ],
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
+    vi.spyOn(bridge, "searchMessages").mockImplementation(
+      mock.bridge.searchMessages,
+    );
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const wrapper = mount(App);
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(2);
+    const input = wrapper.get('input[aria-label="搜索聊天"]');
+    await input.setValue("西湖");
+    await nextTick();
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(1);
+    expect(wrapper.get(".conversation-title").text()).toBe("旅行计划");
+    expect(wrapper.get(".conversation-snippet").text()).toContain("西湖");
+    await input.setValue("代码评审");
+    await nextTick();
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(1);
+    expect(wrapper.get(".conversation-title").text()).toBe("代码评审");
+    expect(wrapper.find(".conversation-snippet").exists()).toBe(false);
+    await input.setValue("不存在的关键词");
+    await nextTick();
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
+    expect(wrapper.text()).toContain("没有匹配的聊天");
+    await wrapper.get('[aria-label="清除搜索"]').trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(2);
+    wrapper.unmount();
+  });
+  it("长聊天默认渲染最近一页消息并可加载更早", async () => {
+    const mock = memoryBridge({
+      conversations: [seedConversation("c1", "长对话", 20)],
+      messages: Array.from({ length: 40 }, (_, index) =>
+        seedMessage(
+          `m${index}`,
+          "c1",
+          `消息 ${index}`,
+          index % 2 === 0 ? "user" : "assistant",
+          index + 1,
+          `turn-${Math.floor(index / 2)}`,
+        ),
+      ),
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const wrapper = mount(App);
+    await wrapper.get(".conversation-item").trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".message")).toHaveLength(30);
+    expect(wrapper.get(".load-older").text()).toContain("10 条");
+    await wrapper.get(".load-older").trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".message")).toHaveLength(40);
+    expect(wrapper.find(".load-older").exists()).toBe(false);
+    wrapper.unmount();
+  });
+  it("草稿持久化，重新打开后仍在，发送后清除", async () => {
+    localStorage.removeItem("ai-assistant:drafts");
+    const mock = memoryBridge({ conversations: [], messages: [] });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    const first = mount(App);
+    await first.get('[aria-label="输入消息"]').setValue("尚未发送的草稿");
+    first.unmount();
+    expect(localStorage.getItem("ai-assistant:drafts")).toContain(
+      "尚未发送的草稿",
+    );
+    const second = mount(App);
+    const textarea = second.get<HTMLTextAreaElement>('[aria-label="输入消息"]');
+    expect(textarea.element.value).toBe("尚未发送的草稿");
+    await second.get('[aria-label="发送消息"]').trigger("click");
+    second.unmount();
+    expect(localStorage.getItem("ai-assistant:drafts")).toBeNull();
+  });
+  it("侧栏会话菜单可重命名指定会话并查看其系统提示词", async () => {
+    const mock = memoryBridge({
+      conversations: [
+        seedConversation("c1", "会话一", 20, {
+          systemPrompt: "会话一的提示词",
+        }),
+        seedConversation("c2", "会话二", 10, {
+          systemPrompt: "会话二的提示词",
+        }),
+      ],
+      messages: [],
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const wrapper = mount(App, { attachTo: document.body });
+    let rows = wrapper.findAll(".conversation-row");
+    await rows[1]!.get(".conversation-menu-button").trigger("click");
+    let items = wrapper.findAll('[role="menuitem"]');
+    await items[1]!.trigger("click");
+    await nextTick();
+    await nextTick();
+    expect(wrapper.get(".prompt-preview").text()).toBe("会话二的提示词");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "知道了")!
+      .trigger("click");
+    await nextTick();
+    rows = wrapper.findAll(".conversation-row");
+    await rows[1]!.get(".conversation-menu-button").trigger("click");
+    items = wrapper.findAll('[role="menuitem"]');
+    await items[0]!.trigger("click");
+    await nextTick();
+    await nextTick();
+    const dialog = wrapper.get('[role="dialog"]');
+    const input = dialog.get("input");
+    expect((input.element as HTMLInputElement).value).toBe("会话二");
+    await input.setValue("改名后的会话");
+    await dialog.get("form").trigger("submit");
+    await nextTick();
+    expect(
+      mock.data.conversations.find((item) => item.id === "c2")!.title,
+    ).toBe("改名后的会话");
+    expect(wrapper.text()).toContain("改名后的会话");
+    wrapper.unmount();
+  });
+  it("助手编辑可设置默认参数并作为新聊天的初始参数", async () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(AssistantEditor, {
+      props: { store, assistant },
+    });
+    expect(wrapper.text()).toContain("默认模型参数");
+    expect(wrapper.text()).toContain("保留全部上下文");
+    await wrapper.get(".default-parameters-toggle").trigger("click");
+    expect(wrapper.get(".default-parameters-body").text()).toContain(
+      "已有聊天不受影响",
+    );
+    await wrapper.get('input[placeholder="不限制"]').setValue("0");
+    await wrapper.get('[aria-label="流式输出"]').trigger("click");
+    await wrapper.get("form").trigger("submit");
+    expect(mock.data.assistants[0]!.parameters).toMatchObject({
+      historyLimit: 0,
+      stream: false,
+    });
+    const chat = store.newConversation();
+    expect(chat.parameters).toMatchObject({ historyLimit: 0, stream: false });
+    wrapper.unmount();
+  });
+  it("未创建聊天时输入区采用助手默认参数，聊天内修改不改助手", async () => {
+    const mock = memoryBridge({
+      assistants: [
+        {
+          ...assistant,
+          parameters: { ...defaultParameters(), historyLimit: 0 },
+        },
+      ],
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const wrapper = mount(App);
+    expect(wrapper.get(".composer-caption").text()).toContain("不携带历史");
+    await wrapper.get('[title="设置当前聊天参数"]').trigger("click");
+    await nextTick();
+    expect(
+      wrapper.get<HTMLInputElement>('input[placeholder="不限制"]').element
+        .value,
+    ).toBe("0");
+    await wrapper.get('input[placeholder="不限制"]').setValue("3");
+    await wrapper.get("form").trigger("submit");
+    await nextTick();
+    expect(wrapper.get(".composer-caption").text()).toContain("最近 3 条");
+    expect(mock.data.assistants[0]!.parameters?.historyLimit).toBe(0);
     wrapper.unmount();
   });
 });

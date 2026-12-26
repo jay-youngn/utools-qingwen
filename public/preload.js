@@ -1,7 +1,7 @@
 "use strict";
 
 const { createStorage } = require("./lib/storage.cjs");
-const { startRequest } = require("./lib/transport.cjs");
+const { startRequest, probeConnection } = require("./lib/transport.cjs");
 const storage = createStorage(utools);
 const requests = new Map();
 const enterListeners = new Set();
@@ -11,16 +11,38 @@ const dataListeners = new Set();
 window.aiAssistant = {
   mode: "utools",
   load: storage.load,
+  loadMessages: storage.listMessages,
+  searchMessages: storage.searchMessages,
+  removeConversationMessages: storage.removeConversationMessages,
   save: (kind, record) => {
     if (kind === "provider") throw new Error("供应商必须通过专用接口保存");
     storage.save(kind, record);
   },
-  remove: (kind, id) => {
+  remove: (kind, id, conversationId) => {
     if (kind === "provider") throw new Error("供应商必须通过专用接口删除");
-    storage.remove(kind, id);
+    storage.remove(kind, id, conversationId);
   },
   saveProvider: storage.saveProvider,
   removeProvider: storage.removeProvider,
+  testConnection(input) {
+    return new Promise((resolve) => {
+      try {
+        const provider = input?.provider;
+        const model = typeof input?.model === "string" ? input.model : "";
+        if (!provider || typeof provider !== "object")
+          throw new Error("供应商配置无效");
+        let apiKey = input.apiKey;
+        if (apiKey === undefined) apiKey = storage.getSecret(provider.id);
+        if (typeof apiKey !== "string") throw new Error("API Key 格式无效");
+        resolve(probeConnection(provider, apiKey, model));
+      } catch (error) {
+        resolve({
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  },
   start(input, callback) {
     if (requests.has(input.requestId)) throw new Error("请求已在进行中");
     const provider = storage.getProvider(input.providerId);

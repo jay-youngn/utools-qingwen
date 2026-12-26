@@ -24,6 +24,30 @@ describe("会话与上下文合同", () => {
     expect(first.systemPrompt).toBe("原始系统提示词");
     expect(first.modelId).toBe("test-model");
   });
+  it("新会话继承助手默认参数且字段独立", () => {
+    const translator = {
+      ...assistant,
+      parameters: {
+        ...defaultParameters(),
+        historyLimit: 0,
+        stream: false,
+        temperature: 0.2,
+      },
+    };
+    const chat = createConversation(translator);
+    expect(chat.parameters).toEqual({
+      temperature: 0.2,
+      topP: null,
+      maxTokens: null,
+      stream: false,
+      historyLimit: 0,
+    });
+    chat.parameters.temperature = 1;
+    expect(translator.parameters.temperature).toBe(0.2);
+    expect(createConversation(assistant).parameters).toEqual(
+      defaultParameters(),
+    );
+  });
   const message = (
     id: number,
     role: "user" | "assistant",

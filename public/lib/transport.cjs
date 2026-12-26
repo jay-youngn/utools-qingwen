@@ -18,6 +18,123 @@ function redact(value, apiKey) {
     .slice(0, 1500);
 }
 
+function httpErrorMessage(statusCode, detail, parameterHint = true) {
+  const labels = {
+    401: "认证失败，请检查 API Key",
+    403: "访问被拒绝，请检查模型权限",
+    404: "接口或模型不存在，请检查根地址与协议",
+    429: "请求被限流，请稍后重试",
+  };
+  const label = labels[statusCode] || `请求失败（HTTP ${statusCode}）`;
+  const hint =
+    parameterHint && statusCode === 400
+      ? "；若错误涉及自定义参数，请关闭该参数后重试"
+      : "";
+  return `${label}：${detail}${hint}`;
+}
+
+// A tiny non-streaming request used by the "测试连接" button. It proves the
+// base URL, protocol, key and model are accepted without generating a reply.
+function probeConnection(provider, apiKey, model, options = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let request;
+    let response;
+    let timer;
+    const timeoutMs = options.timeoutMs || 20000;
+    const limit = options.maxBytes || 1024 * 1024;
+    function finish(result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      response?.destroy();
+      request?.destroy();
+      resolve(result);
+    }
+    function fail(message) {
+      finish({ ok: false, message: redact(message, apiKey) });
+    }
+    let url;
+    let body;
+    try {
+      // Responses requires at least 16 output tokens; Chat Completions accepts 1.
+      const probe = {
+        model,
+        instructions: "",
+        messages: [{ role: "user", content: "ping" }],
+        parameters: {
+          temperature: null,
+          topP: null,
+          maxTokens: provider.protocol === "responses" ? 16 : 1,
+          stream: false,
+          historyLimit: null,
+        },
+      };
+      ({ url, body } = buildRequest(provider, probe));
+    } catch (error) {
+      fail(error.message);
+      return;
+    }
+    const payload = JSON.stringify(body);
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "Content-Length": Buffer.byteLength(payload),
+    };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    timer = setTimeout(
+      () =>
+        fail(
+          `连接超时：${Math.round(timeoutMs / 1000)} 秒内未响应，请检查网络与根地址`,
+        ),
+      timeoutMs,
+    );
+    request = (url.protocol === "https:" ? https : http).request(
+      url,
+      { method: "POST", headers },
+      (incoming) => {
+        response = incoming;
+        let raw = "";
+        let received = 0;
+        incoming.on("data", (chunk) => {
+          if (settled) return;
+          received += chunk.length;
+          if (received > limit) return fail("响应内容过大，请检查根地址");
+          raw += chunk;
+        });
+        incoming.on("end", () => {
+          if (settled) return;
+          const status = incoming.statusCode;
+          if (status < 200 || status >= 300) {
+            let detail = raw;
+            try {
+              const errorBody = JSON.parse(raw);
+              detail = errorBody.error?.message || errorBody.message || raw;
+            } catch (_) {
+              /* Non-JSON gateway errors are still useful. */
+            }
+            return fail(httpErrorMessage(status, detail, false));
+          }
+          try {
+            parseJSONResponse(provider.protocol, JSON.parse(raw));
+            finish({ ok: true, message: "连接成功" });
+          } catch (error) {
+            fail(`响应解析失败：${error.message}`);
+          }
+        });
+        incoming.on("aborted", () => fail("连接中断，请检查网络后重试"));
+        incoming.on("close", () => {
+          if (settled || incoming.complete) return;
+          fail("连接中断，请检查网络后重试");
+        });
+        incoming.on("error", (error) => fail(`网络错误：${error.message}`));
+      },
+    );
+    request.on("error", (error) => fail(`网络错误：${error.message}`));
+    request.end(payload);
+  });
+}
+
 function startRequest(provider, apiKey, input, onEvent, options = {}) {
   let settled = false;
   let request;
@@ -210,23 +327,12 @@ function startRequest(provider, apiKey, input, onEvent, options = {}) {
                 } catch (_) {
                   /* Non-JSON gateway errors are still useful. */
                 }
-                const labels = {
-                  401: "认证失败，请检查 API Key",
-                  403: "访问被拒绝，请检查模型权限",
-                  404: "接口或模型不存在，请检查根地址与协议",
-                  429: "请求被限流，请稍后重试",
-                };
-                const label =
-                  labels[incoming.statusCode] ||
-                  `请求失败（HTTP ${incoming.statusCode}）`;
-                const hint =
-                  incoming.statusCode === 400
-                    ? "；若错误涉及自定义参数，请关闭该参数后重试"
-                    : "";
-                fail(
-                  `http_${incoming.statusCode}`,
-                  `${label}：${detail}${hint}`,
+                const label = httpErrorMessage(
+                  incoming.statusCode,
+                  detail,
+                  true,
                 );
+                fail(`http_${incoming.statusCode}`, label);
               } else if (isSSE) {
                 parser.push(decoder.end(), true);
                 if (!settled)
@@ -271,4 +377,4 @@ function startRequest(provider, apiKey, input, onEvent, options = {}) {
   return { cancel: () => finish({ type: "cancelled" }) };
 }
 
-module.exports = { startRequest, redact };
+module.exports = { startRequest, probeConnection, redact };

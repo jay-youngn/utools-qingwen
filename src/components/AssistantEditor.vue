@@ -1,25 +1,67 @@
 <script setup lang="ts">
-import { reactive, ref } from "vue";
-import { Trash2 } from "lucide-vue-next";
+import { computed, nextTick, reactive, ref } from "vue";
+import { ChevronDown, Trash2 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
-import type { Assistant } from "../types";
+import ParameterFields from "./ParameterFields.vue";
+import type { Assistant, Parameters, Protocol } from "../types";
 import type { ChatStore } from "../store";
-import { makeId, modelValue, parseModelValue } from "../domain";
+import {
+  assistantParameters,
+  defaultParameters,
+  makeId,
+  modelValue,
+  parseModelValue,
+} from "../domain";
 const props = defineProps<{ store: ChatStore; assistant?: Assistant }>();
 const emit = defineEmits<{ close: [] }>();
-const form = reactive<Assistant>(
+const form = reactive<Assistant & { parameters: Parameters }>(
   props.assistant
-    ? JSON.parse(JSON.stringify(props.assistant))
+    ? {
+        ...JSON.parse(JSON.stringify(props.assistant)),
+        parameters: assistantParameters(props.assistant),
+      }
     : {
         id: makeId(),
         name: "",
         systemPrompt: "你是一个乐于助人的 AI 助手。",
         providerId: "",
         modelId: "",
+        parameters: defaultParameters(),
         createdAt: Date.now(),
       },
 );
+const paramsOpen = ref(false);
+const paramsPanel = ref<HTMLElement>();
+function toggleParams() {
+  paramsOpen.value = !paramsOpen.value;
+  if (!paramsOpen.value) return;
+  // The editor modal scrolls; keep the expanded fields in view on short windows.
+  nextTick(() => paramsPanel.value?.scrollIntoView?.({ block: "start" }));
+}
+const parameterProtocol = computed<Protocol>(
+  () =>
+    props.store.state.providers.find((item) => item.id === form.providerId)
+      ?.protocol ?? "responses",
+);
+const parameterSummary = computed(() => {
+  const p = form.parameters;
+  const parts = [p.stream ? "流式输出" : "完整输出"];
+  parts.push(
+    p.historyLimit === 0
+      ? "不携带历史"
+      : p.historyLimit
+        ? `最近 ${p.historyLimit} 条历史`
+        : "保留全部上下文",
+  );
+  const custom = [
+    p.temperature !== null ? `温度 ${p.temperature}` : "",
+    p.topP !== null ? `Top-P ${p.topP}` : "",
+    p.maxTokens !== null ? `最大 ${p.maxTokens} Token` : "",
+  ].filter(Boolean);
+  if (custom.length) parts.push(custom.join("、"));
+  return parts.join(" · ");
+});
 const error = ref("");
 const confirming = ref(false);
 const chatCount = ref(0);
@@ -100,6 +142,25 @@ function selectModel(event: Event) {
           >创建聊天时保存提示词快照。修改这里，仅对之后新建的聊天生效。</small
         ></label
       >
+      <div ref="paramsPanel" class="default-parameters">
+        <button
+          type="button"
+          class="default-parameters-toggle"
+          :aria-expanded="paramsOpen"
+          @click="toggleParams"
+        >
+          <span>默认模型参数</span>
+          <small>{{ parameterSummary }}</small>
+          <ChevronDown :size="15" />
+        </button>
+        <div v-if="paramsOpen" class="default-parameters-body">
+          <p>新建聊天时作为初始参数，已有聊天不受影响；聊天内仍可单独调整。</p>
+          <ParameterFields
+            :parameters="form.parameters"
+            :protocol="parameterProtocol"
+          />
+        </div>
+      </div>
       <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
       <footer class="form-footer">
         <button

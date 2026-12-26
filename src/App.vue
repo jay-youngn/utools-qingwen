@@ -30,10 +30,11 @@ import {
   Check,
   Ellipsis,
   EllipsisVertical,
+  Search,
 } from "lucide-vue-next";
 import { bridge } from "./bridge";
 import { createChatStore } from "./store";
-import { defaultParameters, modelValue, parseModelValue } from "./domain";
+import { assistantParameters, modelValue, parseModelValue } from "./domain";
 import type { Assistant, ConversationOverrides, Parameters } from "./types";
 import ModalShell from "./components/ModalShell.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
@@ -46,13 +47,35 @@ const store = createChatStore(bridge);
 const { state } = store;
 const selectedAssistant = computed(() => store.assistant());
 const chat = computed(() => store.conversation());
-const chats = computed(() =>
-  state.conversations
-    .filter((item) => item.assistantId === state.assistantId)
-    .sort((a, b) => b.updatedAt - a.updatedAt),
+const searchQuery = ref("");
+const chatMatches = computed(() =>
+  searchQuery.value.trim()
+    ? store.searchConversations(state.assistantId, searchQuery.value)
+    : null,
 );
+const chats = computed(() => {
+  const list = state.conversations
+    .filter((item) => item.assistantId === state.assistantId)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const matches = chatMatches.value;
+  return matches ? list.filter((item) => matches.ids.has(item.id)) : list;
+});
+function snippetFor(conversationId: string) {
+  return chatMatches.value?.snippets.get(conversationId) || "";
+}
 const messages = computed(() =>
   state.messages.filter((item) => item.conversationId === state.conversationId),
+);
+const MESSAGE_PAGE_SIZE = 30;
+const visibleCount = ref(MESSAGE_PAGE_SIZE);
+const visibleMessages = computed(() => {
+  const list = messages.value;
+  return list.length > visibleCount.value
+    ? list.slice(-visibleCount.value)
+    : list;
+});
+const hiddenMessageCount = computed(
+  () => messages.value.length - visibleMessages.value.length,
 );
 // Model / parameter choices made before a conversation exists stay in memory and are
 // written to storage only when a conversation is actually created (send or 新建聊天).
@@ -79,7 +102,7 @@ const effectiveParameters = computed<Parameters>(
   () =>
     chat.value?.parameters ??
     pendingEntry.value?.parameters ??
-    defaultParameters(),
+    assistantParameters(selectedAssistant.value),
 );
 const running = computed(() => state.active[state.conversationId]);
 const modal = ref<
@@ -108,7 +131,52 @@ const scrollArea = ref<HTMLElement>();
 const followScroll = ref(true);
 const toast = ref("");
 let toastTimer: ReturnType<typeof setTimeout>;
-const drafts = reactive<Record<string, string>>({});
+const DRAFTS_KEY = "ai-assistant:drafts";
+function loadDrafts() {
+  try {
+    const raw = localStorage.getItem(DRAFTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object") return {};
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed))
+      if (typeof value === "string" && value) result[key] = value;
+    return result;
+  } catch {
+    return {};
+  }
+}
+const drafts = reactive<Record<string, string>>(loadDrafts());
+function saveDrafts() {
+  clearTimeout(draftSaveTimer);
+  try {
+    const entries = Object.entries(drafts).filter(([, value]) => value);
+    if (entries.length)
+      localStorage.setItem(
+        DRAFTS_KEY,
+        JSON.stringify(Object.fromEntries(entries)),
+      );
+    else localStorage.removeItem(DRAFTS_KEY);
+  } catch {
+    /* Storage unavailable or full: drafts remain in memory for this session. */
+  }
+}
+let draftSaveTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleDraftSave() {
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(saveDrafts, 250);
+}
+watch(drafts, scheduleDraftSave, { deep: true });
+const draftOwners = computed(
+  () =>
+    new Set([
+      ...state.conversations.map((item) => item.id),
+      ...state.assistants.map((item) => `assistant-${item.id}`),
+    ]),
+);
+watch(draftOwners, (owners) => {
+  for (const key of Object.keys(drafts))
+    if (!owners.has(key)) delete drafts[key];
+});
 const draftKey = computed(
   () => state.conversationId || `assistant-${state.assistantId}`,
 );
@@ -171,7 +239,7 @@ function editAssistant(assistant?: Assistant) {
   modal.value = "assistant";
 }
 function selectChat(id: string) {
-  state.conversationId = id;
+  act(() => store.selectConversation(id));
   closeMenu();
   sidebarOpen.value = false;
 }
@@ -195,8 +263,19 @@ function removeConversation(id: string) {
   askConfirm({
     title: "删除聊天",
     message: `删除聊天“${conversation.title}”及所有消息？此操作无法撤销。`,
-    run: () => store.removeConversation(id),
+    run: () => {
+      store.removeConversation(id);
+      delete drafts[id];
+    },
   });
+}
+async function loadOlder() {
+  const el = scrollArea.value;
+  const previousHeight = el?.scrollHeight ?? 0;
+  const previousTop = el?.scrollTop ?? 0;
+  visibleCount.value += MESSAGE_PAGE_SIZE;
+  await nextTick();
+  if (el) el.scrollTop = previousTop + (el.scrollHeight - previousHeight);
 }
 function setModel(event: Event) {
   const [newProvider, newModel] = parseModelValue(
@@ -258,26 +337,45 @@ function removeChat() {
   askConfirm({
     title: "删除聊天",
     message: `删除聊天“${current.title}”及所有消息？此操作无法撤销。`,
-    run: () => store.removeConversation(current.id),
+    run: () => {
+      store.removeConversation(current.id);
+      delete drafts[current.id];
+    },
   });
 }
-function startRename() {
-  if (!chat.value) return;
+const renameTargetId = ref("");
+const promptTargetId = ref("");
+function startRename(conversationId?: string) {
+  const target =
+    (conversationId &&
+      state.conversations.find((item) => item.id === conversationId)) ||
+    chat.value;
+  if (!target) return;
   closeMenu();
-  rename.value = chat.value.title;
+  renameTargetId.value = target.id;
+  rename.value = target.title;
   modal.value = "rename";
 }
-function openPrompt() {
+function openPrompt(conversationId?: string) {
   closeMenu();
+  promptTargetId.value = conversationId || chat.value?.id || "";
   modal.value = "prompt";
 }
 function saveRename() {
   act(() => {
-    if (chat.value && rename.value.trim())
-      store.updateConversation({ ...chat.value, title: rename.value.trim() });
+    const target =
+      state.conversations.find((item) => item.id === renameTargetId.value) ||
+      chat.value;
+    if (target && rename.value.trim())
+      store.updateConversation({ ...target, title: rename.value.trim() });
     modal.value = "";
   });
 }
+const promptConversation = computed(() =>
+  state.conversations.find(
+    (item) => item.id === (promptTargetId.value || state.conversationId),
+  ),
+);
 async function copy(text: string) {
   try {
     await bridge.copyText(text);
@@ -311,9 +409,16 @@ watch(
   () => state.conversationId,
   async () => {
     followScroll.value = true;
+    visibleCount.value = MESSAGE_PAGE_SIZE;
     await nextTick();
     if (scrollArea.value)
       scrollArea.value.scrollTop = scrollArea.value.scrollHeight;
+  },
+);
+watch(
+  () => state.assistantId,
+  () => {
+    searchQuery.value = "";
   },
 );
 watch(draft, async () => {
@@ -324,7 +429,7 @@ watch(draft, async () => {
   }
 });
 const MENU_SIZES = {
-  conversation: { width: 148, height: 44 },
+  conversation: { width: 156, height: 116 },
   header: { width: 168, height: 116 },
 };
 function toggleMenu(event: MouseEvent, next: MenuState) {
@@ -406,6 +511,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("scroll", onMenuDismiss, true);
   window.removeEventListener("resize", onMenuDismiss);
   clearTimeout(toastTimer);
+  saveDrafts();
 });
 </script>
 
@@ -418,7 +524,7 @@ onBeforeUnmount(() => {
     />
     <aside class="sidebar" :class="{ 'is-open': sidebarOpen }">
       <div class="brand">
-        <img src="/logo.svg" alt="" /><span>AI 助手</span
+        <img src="/logo.png" alt="" /><span>AI 助手</span
         ><button
           class="icon-button mobile-only"
           aria-label="收起侧栏"
@@ -433,7 +539,11 @@ onBeforeUnmount(() => {
             aria-label="选择助手"
             :value="state.assistantId"
             @change="
-              store.selectAssistant(($event.target as HTMLSelectElement).value)
+              act(() =>
+                store.selectAssistant(
+                  ($event.target as HTMLSelectElement).value,
+                ),
+              )
             "
           >
             <option
@@ -458,6 +568,26 @@ onBeforeUnmount(() => {
       <button class="new-chat" :disabled="state.fatalError" @click="newChat">
         <Plus :size="15" />新建聊天
       </button>
+      <div class="chat-search">
+        <Search :size="14" aria-hidden="true" />
+        <input
+          v-model="searchQuery"
+          type="search"
+          placeholder="搜索聊天"
+          aria-label="搜索聊天"
+          spellcheck="false"
+          @keydown.escape="searchQuery = ''"
+        />
+        <button
+          v-if="searchQuery"
+          type="button"
+          class="icon-button search-clear"
+          aria-label="清除搜索"
+          @click="searchQuery = ''"
+        >
+          <X :size="12" />
+        </button>
+      </div>
       <div class="list-heading"><span>最近聊天</span></div>
       <nav class="conversation-list" aria-label="聊天列表">
         <div
@@ -468,11 +598,21 @@ onBeforeUnmount(() => {
         >
           <button
             class="conversation-item"
-            :class="{ active: conversation.id === state.conversationId }"
+            :class="{
+              active: conversation.id === state.conversationId,
+              'with-snippet': snippetFor(conversation.id),
+            }"
             @click="selectChat(conversation.id)"
           >
-            <span>{{ conversation.title }}</span
-            ><i v-if="state.active[conversation.id]" class="activity-dot" />
+            <span class="conversation-text">
+              <span class="conversation-title">{{ conversation.title }}</span>
+              <span
+                v-if="snippetFor(conversation.id)"
+                class="conversation-snippet"
+                >{{ snippetFor(conversation.id) }}</span
+              >
+            </span>
+            <i v-if="state.active[conversation.id]" class="activity-dot" />
           </button>
           <button
             class="conversation-menu-button"
@@ -486,8 +626,11 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div v-if="!chats.length" class="empty-history">
-          <MessageSquare :size="22" :stroke-width="1.2" />
-          <p>还没有聊天记录</p>
+          <Search v-if="searchQuery.trim()" :size="22" :stroke-width="1.2" />
+          <MessageSquare v-else :size="22" :stroke-width="1.2" />
+          <p>
+            {{ searchQuery.trim() ? "没有匹配的聊天" : "还没有聊天记录" }}
+          </p>
         </div>
       </nav>
       <div class="sidebar-bottom">
@@ -604,8 +747,16 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-else class="messages">
+          <button
+            v-if="hiddenMessageCount"
+            type="button"
+            class="load-older"
+            @click="loadOlder"
+          >
+            加载更早的消息（还有 {{ hiddenMessageCount }} 条）
+          </button>
           <MessageBubble
-            v-for="message in messages"
+            v-for="message in visibleMessages"
             :key="message.id"
             :message="message"
             :assistant-name="selectedAssistant?.name || '助手'"
@@ -709,6 +860,16 @@ onBeforeUnmount(() => {
         <button
           type="button"
           role="menuitem"
+          @click.stop="startRename(menu.id)"
+        >
+          <Pencil :size="14" />重命名聊天
+        </button>
+        <button type="button" role="menuitem" @click.stop="openPrompt(menu.id)">
+          <FileText :size="14" />查看系统提示词
+        </button>
+        <button
+          type="button"
+          role="menuitem"
           class="danger"
           @click.stop="removeConversation(menu.id)"
         >
@@ -716,14 +877,14 @@ onBeforeUnmount(() => {
         </button>
       </template>
       <template v-else>
-        <button type="button" role="menuitem" @click.stop="openPrompt">
+        <button type="button" role="menuitem" @click.stop="openPrompt()">
           <FileText :size="14" />查看系统提示词
         </button>
         <button
           v-if="chat"
           type="button"
           role="menuitem"
-          @click.stop="startRename"
+          @click.stop="startRename()"
         >
           <Pencil :size="14" />重命名聊天
         </button>
@@ -761,20 +922,26 @@ onBeforeUnmount(() => {
       v-if="modal === 'prompt'"
       title="系统提示词"
       :subtitle="
-        chat
+        promptConversation
           ? '此聊天创建时保存的提示词，后续修改助手不会影响它。'
           : '新建聊天时，将使用当前助手的系统提示词。'
       "
       @close="modal = ''"
     >
       <pre class="prompt-preview">{{
-        chat?.systemPrompt ?? selectedAssistant?.systemPrompt ?? "未设置"
+        promptConversation?.systemPrompt ??
+        selectedAssistant?.systemPrompt ??
+        "未设置"
       }}</pre>
       <div class="form-footer">
         <button
           class="button"
           @click="
-            copy(chat?.systemPrompt ?? selectedAssistant?.systemPrompt ?? '')
+            copy(
+              promptConversation?.systemPrompt ??
+                selectedAssistant?.systemPrompt ??
+                '',
+            )
           "
         >
           复制提示词</button
