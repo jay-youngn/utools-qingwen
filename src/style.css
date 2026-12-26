@@ -1420,34 +1420,64 @@ svg {
   line-height: 1;
   white-space: nowrap;
 }
-.avatar-name-row {
+.avatar-name-field {
   display: flex;
   align-items: center;
-  gap: 8px;
+  height: 40px;
   margin-top: 7px;
-}
-.avatar-button {
-  flex: 0 0 34px;
-  width: 34px;
-  height: 34px;
-  border: 1px solid var(--brand-200);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--brand-50);
+  background: var(--bg-surface);
+  overflow: hidden;
   transition:
     border-color 0.15s,
     box-shadow 0.15s;
 }
-.avatar-button .emoji {
-  font-size: 20px;
-}
-.avatar-button:hover {
-  border-color: var(--brand-500);
-}
-.avatar-button[aria-expanded="true"] {
-  border-color: var(--brand-solid);
+.avatar-name-field:focus-within {
+  border-color: var(--brand-600);
   box-shadow: 0 0 0 3px var(--focus-glow);
 }
-.avatar-button:focus-visible,
+.avatar-trigger {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 100%;
+  border-radius: calc(var(--radius-md) - 1px) 0 0 calc(var(--radius-md) - 1px);
+  transition: background 0.15s;
+}
+.avatar-trigger .emoji {
+  font-size: 18px;
+}
+.avatar-trigger:hover {
+  background: var(--bg-hover);
+}
+.avatar-trigger[aria-expanded="true"] {
+  background: var(--brand-50);
+}
+.avatar-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.avatar-divider {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 20px;
+  background: var(--border-strong);
+}
+.avatar-name-field > input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  padding: 0 12px;
+  font-size: var(--font-ui);
+}
+.avatar-name-field > input:focus {
+  border: 0;
+  box-shadow: none;
+}
 .avatar-cell:focus-visible,
 .avatar-tab:focus-visible {
   outline: 2px solid var(--focus-ring);

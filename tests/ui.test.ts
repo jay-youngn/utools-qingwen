@@ -897,6 +897,23 @@ describe("Emoji 头像", () => {
     expect(searchEmoji("火箭").map((item) => item.char)).toContain("🚀");
     expect(searchEmoji("不存在的表情")).toHaveLength(0);
   });
+  it("助手名称与头像内联在单容器内，分隔线无交互语义", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(AssistantEditor, { props: { store, assistant } });
+    const field = wrapper.get(".avatar-name-field");
+    expect(field.findAll(":scope > *").map((node) => node.classes())).toEqual([
+      ["avatar-trigger"],
+      ["avatar-divider"],
+      [],
+    ]);
+    expect(field.get(":scope > input").attributes("id")).toBe("assistant-name");
+    expect(field.get("#assistant-name").attributes("maxlength")).toBe("60");
+    expect(wrapper.get(".avatar-divider").attributes("aria-hidden")).toBe(
+      "true",
+    );
+    wrapper.unmount();
+  });
   it("编辑助手选择头像后写入助手并记入最近使用", async () => {
     localStorage.clear();
     const mock = memoryBridge();
@@ -905,13 +922,13 @@ describe("Emoji 头像", () => {
       props: { store, assistant },
       attachTo: document.body,
     });
-    expect(wrapper.get(".avatar-button .emoji").text()).toBe("✨");
-    await wrapper.get(".avatar-button").trigger("click");
+    expect(wrapper.get(".avatar-trigger .emoji").text()).toBe("✨");
+    await wrapper.get(".avatar-trigger").trigger("click");
     expect(wrapper.find('[aria-label="选择头像"]').exists()).toBe(true);
     await wrapper.get('input[aria-label="搜索表情"]').setValue("火箭");
     await wrapper.get('.avatar-cell[aria-label="火箭"]').trigger("click");
     expect(wrapper.find('[aria-label="选择头像"]').exists()).toBe(false);
-    expect(wrapper.get(".avatar-button .emoji").text()).toBe("🚀");
+    expect(wrapper.get(".avatar-trigger .emoji").text()).toBe("🚀");
     expect(recentAvatars()[0]).toBe("🚀");
     await wrapper.get("form").trigger("submit");
     expect(mock.data.assistants[0]!.avatar).toBe("🚀");
@@ -925,17 +942,17 @@ describe("Emoji 头像", () => {
       props: { store, assistant: { ...assistant, avatar: "🐱" } },
       attachTo: document.body,
     });
-    expect(wrapper.get(".avatar-button .emoji").text()).toBe("🐱");
-    await wrapper.get(".avatar-button").trigger("click");
+    expect(wrapper.get(".avatar-trigger .emoji").text()).toBe("🐱");
+    await wrapper.get(".avatar-trigger").trigger("click");
     await wrapper
       .findAll("button")
       .find((item) => item.text() === "清除")!
       .trigger("click");
-    expect(wrapper.get(".avatar-button .emoji").text()).toBe("✨");
+    expect(wrapper.get(".avatar-trigger .emoji").text()).toBe("✨");
     expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
       "编辑助手",
     );
-    await wrapper.get(".avatar-button").trigger("click");
+    await wrapper.get(".avatar-trigger").trigger("click");
     window.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
     );
@@ -944,7 +961,7 @@ describe("Emoji 头像", () => {
     expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
       "编辑助手",
     );
-    expect(document.activeElement).toBe(wrapper.get(".avatar-button").element);
+    expect(document.activeElement).toBe(wrapper.get(".avatar-trigger").element);
     wrapper.unmount();
   });
   it("空态头像跟随当前助手，侧栏头像点击进编辑助手", async () => {

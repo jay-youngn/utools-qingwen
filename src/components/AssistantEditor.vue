@@ -112,11 +112,11 @@ function selectModel(event: Event) {
     <form class="stack-form" @submit.prevent="save">
       <div class="stack-form-label">
         <label for="assistant-name">助手名称</label>
-        <div class="avatar-name-row">
+        <div class="avatar-name-field">
           <button
             ref="avatarButton"
             type="button"
-            class="avatar-button"
+            class="avatar-trigger"
             :aria-label="`选择助手头像，当前 ${currentAvatar}`"
             aria-haspopup="dialog"
             :aria-expanded="avatarPickerOpen"
@@ -125,6 +125,7 @@ function selectModel(event: Event) {
           >
             <span class="emoji">{{ currentAvatar }}</span>
           </button>
+          <span class="avatar-divider" aria-hidden="true" />
           <input
             id="assistant-name"
             v-model="form.name"
