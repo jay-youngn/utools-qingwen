@@ -7,7 +7,8 @@ import AssistantEditor from "../src/components/AssistantEditor.vue";
 import MessageBubble from "../src/components/MessageBubble.vue";
 import ConfirmDialog from "../src/components/ConfirmDialog.vue";
 import App from "../src/App.vue";
-import { defaultParameters, modelValue } from "../src/domain";
+import { defaultParameters, assistantAvatar, modelValue } from "../src/domain";
+import { ALL_EMOJI, recentAvatars, searchEmoji } from "../src/emoji";
 import { renderMarkdown } from "../src/markdown";
 import { createChatStore } from "../src/store";
 import { bridge, createPreviewBridge } from "../src/bridge";
@@ -158,9 +159,12 @@ describe("设置与消息界面", () => {
 });
 
 describe("安全边界与完整配置流程", () => {
-  it("助手选择器移除头像并隐藏底部说明", () => {
+  it("空态只保留一行标题与助手头像，隐藏底部说明", () => {
     const wrapper = mount(App);
-    expect(wrapper.find(".assistant-avatar").exists()).toBe(false);
+    expect(wrapper.get(".assistant-avatar").text()).toBe("✨");
+    expect(wrapper.get(".welcome-symbol .emoji").text()).toBe("✨");
+    expect(wrapper.get(".welcome h2").text()).toBe("今天想聊点什么？");
+    expect(wrapper.find(".suggestions").exists()).toBe(false);
     expect(wrapper.find(".local-note").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("由你配置，与你对话");
     wrapper.unmount();
@@ -540,7 +544,7 @@ describe("安全边界与完整配置流程", () => {
   });
   it("从空配置添加供应商、选择模型并打开聊天参数", async () => {
     const wrapper = mount(App);
-    expect(wrapper.text()).toContain("今天，想聊些什么？");
+    expect(wrapper.text()).toContain("今天想聊点什么？");
     await wrapper
       .findAll("button")
       .find((button) => button.text().includes("添加供应商"))!
@@ -782,6 +786,94 @@ describe("安全边界与完整配置流程", () => {
     await nextTick();
     expect(wrapper.get(".composer-caption").text()).toContain("最近 3 条");
     expect(mock.data.assistants[0]!.parameters?.historyLimit).toBe(0);
+    wrapper.unmount();
+  });
+});
+
+describe("Emoji 头像", () => {
+  it("默认头像与内置清单约束", () => {
+    expect(assistantAvatar()).toBe("✨");
+    expect(assistantAvatar({ avatar: "" })).toBe("✨");
+    expect(assistantAvatar({ avatar: "🚀" })).toBe("🚀");
+    expect(ALL_EMOJI.some((item) => item.char === "✨")).toBe(true);
+    for (const item of ALL_EMOJI) {
+      expect([...item.char]).toHaveLength(1);
+      expect(item.char).not.toMatch(/[\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]/u);
+    }
+    expect(searchEmoji("火箭").map((item) => item.char)).toContain("🚀");
+    expect(searchEmoji("不存在的表情")).toHaveLength(0);
+  });
+  it("编辑助手选择头像后写入助手并记入最近使用", async () => {
+    localStorage.clear();
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(AssistantEditor, {
+      props: { store, assistant },
+      attachTo: document.body,
+    });
+    expect(wrapper.get(".avatar-button .emoji").text()).toBe("✨");
+    await wrapper.get(".avatar-button").trigger("click");
+    expect(wrapper.find('[aria-label="选择头像"]').exists()).toBe(true);
+    await wrapper.get('input[aria-label="搜索表情"]').setValue("火箭");
+    await wrapper.get('.avatar-cell[aria-label="火箭"]').trigger("click");
+    expect(wrapper.find('[aria-label="选择头像"]').exists()).toBe(false);
+    expect(wrapper.get(".avatar-button .emoji").text()).toBe("🚀");
+    expect(recentAvatars()[0]).toBe("🚀");
+    await wrapper.get("form").trigger("submit");
+    expect(mock.data.assistants[0]!.avatar).toBe("🚀");
+    wrapper.unmount();
+  });
+  it("清除恢复默认，Esc 只关闭选择器并归还焦点", async () => {
+    localStorage.clear();
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(AssistantEditor, {
+      props: { store, assistant: { ...assistant, avatar: "🐱" } },
+      attachTo: document.body,
+    });
+    expect(wrapper.get(".avatar-button .emoji").text()).toBe("🐱");
+    await wrapper.get(".avatar-button").trigger("click");
+    await wrapper
+      .findAll("button")
+      .find((item) => item.text() === "清除")!
+      .trigger("click");
+    expect(wrapper.get(".avatar-button .emoji").text()).toBe("✨");
+    expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
+      "编辑助手",
+    );
+    await wrapper.get(".avatar-button").trigger("click");
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await nextTick();
+    expect(wrapper.find('[aria-label="选择头像"]').exists()).toBe(false);
+    expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
+      "编辑助手",
+    );
+    expect(document.activeElement).toBe(wrapper.get(".avatar-button").element);
+    wrapper.unmount();
+  });
+  it("空态头像跟随当前助手，侧栏头像点击进编辑助手", async () => {
+    const second = {
+      ...assistant,
+      id: "assistant-2",
+      name: "翻译助手",
+      avatar: "🚀",
+    };
+    const mock = memoryBridge({ assistants: [assistant, second] });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const wrapper = mount(App, { attachTo: document.body });
+    expect(wrapper.get(".welcome-symbol .emoji").text()).toBe("✨");
+    await wrapper.get(".assistant-select select").setValue("assistant-2");
+    await nextTick();
+    expect(wrapper.get(".assistant-avatar").text()).toBe("🚀");
+    expect(wrapper.get(".welcome-symbol .emoji").text()).toBe("🚀");
+    await wrapper.get(".assistant-avatar").trigger("click");
+    await nextTick();
+    expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
+      "编辑助手",
+    );
     wrapper.unmount();
   });
 });

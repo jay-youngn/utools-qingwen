@@ -14,6 +14,8 @@ export interface Assistant {
   systemPrompt: string;
   providerId: string;
   modelId: string;
+  /** Emoji shown as the assistant's avatar; older records omit it and fall back to ✨. */
+  avatar?: string;
   /** Defaults for new conversations; older records omit it and fall back to system defaults. */
   parameters?: Parameters;
   createdAt: number;

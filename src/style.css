@@ -206,6 +206,16 @@ svg {
 .assistant-select > svg {
   color: var(--text-tertiary);
 }
+.assistant-avatar {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  font-size: 16px;
+  border-radius: var(--radius-sm);
+}
+.assistant-avatar:hover {
+  background: var(--bg-hover);
+}
 .assistant-edit {
   width: 34px;
   height: 34px;
@@ -575,68 +585,17 @@ svg {
   display: grid;
   place-items: center;
   margin: 0 auto 14px;
-  color: var(--brand-600);
   border-radius: var(--radius-xl);
   background: var(--brand-50);
+}
+.welcome-symbol .emoji {
+  font-size: 26px;
 }
 .welcome h2 {
   font-size: 22px;
   line-height: 30px;
   font-weight: 600;
   color: var(--text-primary);
-}
-.welcome > p {
-  font-size: var(--font-ui);
-  line-height: 20px;
-  color: var(--text-secondary);
-  margin-top: 8px;
-}
-.suggestions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 20px;
-}
-.suggestion {
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 6px;
-  text-align: left;
-  padding: 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  transition:
-    border-color 0.15s,
-    background 0.15s;
-}
-.suggestion:hover {
-  border-color: var(--brand-500);
-}
-.suggestion:active {
-  background: var(--bg-subtle);
-}
-.suggestion-head {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--brand-600);
-}
-.suggestion-head > svg:last-child {
-  color: var(--text-tertiary);
-}
-.suggestion strong {
-  font-weight: 600;
-  font-size: var(--font-ui);
-  line-height: 20px;
-  color: var(--text-primary);
-}
-.suggestion-desc {
-  font-size: var(--font-xs);
-  line-height: 17px;
-  color: var(--text-tertiary);
-  white-space: normal;
 }
 
 /* ---------- 输入区 ---------- */
@@ -1440,8 +1399,176 @@ svg {
 .stack-form {
   padding-top: 18px;
 }
-.stack-form > label {
+.stack-form > label,
+.stack-form > .stack-form-label {
   margin-bottom: 18px;
+}
+
+/* ---------- Emoji 头像 ---------- */
+.emoji {
+  font-family: var(--font-emoji);
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+}
+.avatar-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+}
+.avatar-button {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--brand-200);
+  border-radius: var(--radius-md);
+  background: var(--brand-50);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.avatar-button .emoji {
+  font-size: 20px;
+}
+.avatar-button:hover {
+  border-color: var(--brand-500);
+}
+.avatar-button[aria-expanded="true"] {
+  border-color: var(--brand-solid);
+  box-shadow: 0 0 0 3px var(--focus-glow);
+}
+.avatar-button:focus-visible,
+.avatar-cell:focus-visible,
+.avatar-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.avatar-picker {
+  position: fixed;
+  width: 320px;
+  height: 296px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-menu);
+  z-index: 30;
+}
+.avatar-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.avatar-picker-head strong {
+  font-size: var(--font-md);
+  font-weight: 600;
+}
+.avatar-picker-head > .text-button {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.avatar-picker-close {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+}
+.avatar-picker-close:hover {
+  background: var(--bg-hover);
+}
+.avatar-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+}
+.avatar-tab {
+  flex: 1;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-emoji);
+  font-size: 15px;
+}
+.avatar-tab:hover {
+  background: var(--bg-hover);
+}
+.avatar-tab.active {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+.avatar-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.avatar-search > svg {
+  position: absolute;
+  left: 9px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+.avatar-search input {
+  height: 32px;
+  padding: 0 10px 0 29px;
+  font-size: var(--font-sm);
+  border-color: var(--border-subtle);
+}
+.avatar-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.avatar-picker-label {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+}
+.avatar-recent {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.avatar-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  align-content: start;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-default) transparent;
+}
+.avatar-cell {
+  width: 100%;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-family: var(--font-emoji);
+  font-size: 19px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  transition: background 0.15s;
+}
+.avatar-recent .avatar-cell {
+  width: 32px;
+  height: 32px;
+}
+.avatar-cell:hover {
+  background: var(--bg-hover);
+}
+.avatar-cell.selected {
+  background: var(--brand-50);
+  box-shadow: inset 0 0 0 1px var(--brand-500);
+}
+.avatar-empty {
+  grid-column: 1 / -1;
+  margin: 8px 0;
+  font-size: var(--font-sm);
+  color: var(--text-tertiary);
+  text-align: center;
 }
 .default-parameters {
   border: 1px solid var(--border-subtle);
@@ -1648,12 +1775,6 @@ svg {
   .welcome {
     padding: 20px 12px;
   }
-  .suggestions {
-    gap: 8px;
-  }
-  .suggestion {
-    padding: 10px;
-  }
   .composer-area {
     padding: 10px 12px 14px;
   }
@@ -1727,11 +1848,6 @@ svg {
   }
   .parameter-number {
     width: 83px;
-  }
-}
-@media (max-width: 440px) {
-  .suggestions {
-    grid-template-columns: 1fr;
   }
 }
 @media (prefers-reduced-motion: reduce) {

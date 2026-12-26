@@ -4,9 +4,11 @@ import { ChevronDown, Trash2 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import ParameterFields from "./ParameterFields.vue";
+import AvatarPicker from "./AvatarPicker.vue";
 import type { Assistant, Parameters, Protocol } from "../types";
 import type { ChatStore } from "../store";
 import {
+  assistantAvatar,
   assistantParameters,
   defaultParameters,
   makeId,
@@ -15,11 +17,12 @@ import {
 } from "../domain";
 const props = defineProps<{ store: ChatStore; assistant?: Assistant }>();
 const emit = defineEmits<{ close: [] }>();
-const form = reactive<Assistant & { parameters: Parameters }>(
+const form = reactive<Assistant & { parameters: Parameters; avatar: string }>(
   props.assistant
     ? {
         ...JSON.parse(JSON.stringify(props.assistant)),
         parameters: assistantParameters(props.assistant),
+        avatar: assistantAvatar(props.assistant),
       }
     : {
         id: makeId(),
@@ -28,11 +31,15 @@ const form = reactive<Assistant & { parameters: Parameters }>(
         providerId: "",
         modelId: "",
         parameters: defaultParameters(),
+        avatar: assistantAvatar(),
         createdAt: Date.now(),
       },
 );
 const paramsOpen = ref(false);
 const paramsPanel = ref<HTMLElement>();
+const avatarButton = ref<HTMLElement>();
+const avatarPickerOpen = ref(false);
+const currentAvatar = computed(() => assistantAvatar(form));
 function toggleParams() {
   paramsOpen.value = !paramsOpen.value;
   if (!paramsOpen.value) return;
@@ -103,13 +110,30 @@ function selectModel(event: Event) {
     @close="emit('close')"
   >
     <form class="stack-form" @submit.prevent="save">
-      <label
-        >助手名称<input
-          v-model="form.name"
-          placeholder="例如：写作搭档、代码助手"
-          required
-          maxlength="60"
-      /></label>
+      <div class="stack-form-label">
+        <label for="assistant-name">助手名称</label>
+        <div class="avatar-name-row">
+          <button
+            ref="avatarButton"
+            type="button"
+            class="avatar-button"
+            :aria-label="`选择助手头像，当前 ${currentAvatar}`"
+            aria-haspopup="dialog"
+            :aria-expanded="avatarPickerOpen"
+            title="选择头像"
+            @click="avatarPickerOpen = !avatarPickerOpen"
+          >
+            <span class="emoji">{{ currentAvatar }}</span>
+          </button>
+          <input
+            id="assistant-name"
+            v-model="form.name"
+            placeholder="例如：写作搭档、代码助手"
+            required
+            maxlength="60"
+          />
+        </div>
+      </div>
       <label
         >默认模型<select
           :value="
@@ -180,6 +204,18 @@ function selectModel(event: Event) {
         <button class="button primary" type="submit">保存助手</button>
       </footer>
     </form>
+    <template #overlay>
+      <AvatarPicker
+        v-if="avatarPickerOpen"
+        :anchor="avatarButton"
+        :current="currentAvatar"
+        @select="
+          form.avatar = $event;
+          avatarPickerOpen = false;
+        "
+        @close="avatarPickerOpen = false"
+      />
+    </template>
   </ModalShell>
   <ConfirmDialog
     v-if="confirming"

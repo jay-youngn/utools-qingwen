@@ -21,8 +21,6 @@ import {
   PanelLeftClose,
   Menu,
   FileText,
-  Lightbulb,
-  Code2,
   ArrowUpRight,
   X,
   Square,
@@ -34,7 +32,12 @@ import {
 } from "lucide-vue-next";
 import { bridge } from "./bridge";
 import { createChatStore } from "./store";
-import { assistantParameters, modelValue, parseModelValue } from "./domain";
+import {
+  assistantAvatar,
+  assistantParameters,
+  modelValue,
+  parseModelValue,
+} from "./domain";
 import type { Assistant, ConversationOverrides, Parameters } from "./types";
 import ModalShell from "./components/ModalShell.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
@@ -191,28 +194,6 @@ const modelSelection = computed(() =>
     ? modelValue(providerId.value, modelId.value)
     : "",
 );
-const suggestions = [
-  {
-    title: "理清思路",
-    text: "把复杂问题拆成下一步",
-    icon: Lightbulb,
-    prompt:
-      "我想请你帮我梳理一个问题。请先问我几个关键问题，再给出清晰的行动建议。",
-  },
-  {
-    title: "写点东西",
-    text: "为文字找到更好的表达",
-    icon: FileText,
-    prompt: "请帮我润色一段文字，让表达更简洁、自然。我接下来会提供原文。",
-  },
-  {
-    title: "看懂代码",
-    text: "从原理到实现，一起探索",
-    icon: Code2,
-    prompt:
-      "请帮助我理解一段代码，解释它的作用、关键逻辑和可能的改进点。我接下来会贴出代码。",
-  },
-];
 function act(action: () => void) {
   try {
     state.error = "";
@@ -535,6 +516,15 @@ onBeforeUnmount(() => {
       </div>
       <div class="assistant-selector">
         <div class="assistant-select">
+          <button
+            type="button"
+            class="assistant-avatar emoji"
+            :aria-label="`编辑助手：${selectedAssistant?.name || ''}`"
+            title="编辑助手"
+            @click="editAssistant(selectedAssistant)"
+          >
+            {{ assistantAvatar(selectedAssistant) }}
+          </button>
           <select
             aria-label="选择助手"
             :value="state.assistantId"
@@ -721,30 +711,9 @@ onBeforeUnmount(() => {
       >
         <div v-if="!messages.length" class="welcome">
           <div class="welcome-symbol">
-            <Sparkles :size="24" :stroke-width="1.6" />
+            <span class="emoji">{{ assistantAvatar(selectedAssistant) }}</span>
           </div>
-          <h2>今天，想聊些什么？</h2>
-          <p>从一个问题开始，让想法更进一步。</p>
-          <div class="suggestions">
-            <button
-              v-for="suggestion in suggestions"
-              :key="suggestion.title"
-              class="suggestion"
-              @click="
-                draft = suggestion.prompt;
-                input?.focus();
-              "
-            >
-              <span class="suggestion-head"
-                ><component
-                  :is="suggestion.icon"
-                  :size="16"
-                  :stroke-width="1.7" /><ArrowUpRight :size="12"
-              /></span>
-              <strong>{{ suggestion.title }}</strong>
-              <span class="suggestion-desc">{{ suggestion.text }}</span>
-            </button>
-          </div>
+          <h2>今天想聊点什么？</h2>
         </div>
         <div v-else class="messages">
           <button

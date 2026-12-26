@@ -8,6 +8,7 @@ const props = defineProps<{
   initialFocus?: string;
 }>();
 const emit = defineEmits<{ close: [] }>();
+const root = ref<HTMLElement>();
 const panel = ref<HTMLElement>();
 let previousFocus: HTMLElement | null = null;
 function keydown(event: KeyboardEvent) {
@@ -17,7 +18,7 @@ function keydown(event: KeyboardEvent) {
   }
   if (event.key !== "Tab") return;
   const elements = [
-    ...(panel.value?.querySelectorAll<HTMLElement>(
+    ...(root.value?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]',
     ) || []),
   ].filter((item) => !item.hidden && item.getAttribute("type") !== "hidden");
@@ -53,6 +54,7 @@ onBeforeUnmount(() => previousFocus?.focus());
 
 <template>
   <div
+    ref="root"
     class="modal-backdrop"
     @mousedown.self="emit('close')"
     @keydown="keydown"
@@ -79,5 +81,6 @@ onBeforeUnmount(() => previousFocus?.focus());
         <slot name="footer" />
       </footer>
     </section>
+    <slot name="overlay" />
   </div>
 </template>

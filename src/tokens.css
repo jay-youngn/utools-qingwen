@@ -83,6 +83,9 @@
   --font-lg: 16px;
   --font-xl: 18px;
   --font-title: 20px;
+  /* 系统 emoji 字体：头像只存字符，由本机字体渲染 */
+  --font-emoji:
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
 }
 
 :root[data-theme="dark"] {

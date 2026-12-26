@@ -15,6 +15,11 @@ export const defaultParameters = (): Parameters => ({
   stream: true,
   historyLimit: null,
 });
+export const DEFAULT_AVATAR = "✨";
+/** Legacy assistants have no avatar field; fall back to the sparkles default. */
+export function assistantAvatar(assistant?: { avatar?: string }): string {
+  return assistant?.avatar?.trim() || DEFAULT_AVATAR;
+}
 /** Assistant-level defaults; missing or partial legacy values fall back field by field. */
 export function assistantParameters(assistant?: {
   parameters?: Parameters;
