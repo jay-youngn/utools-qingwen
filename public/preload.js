@@ -68,9 +68,13 @@ window.aiAssistant = {
         /* Fall through to Electron's shell when uTools rejects the call. */
       }
     }
-    require("electron")
-      .shell.openExternal(url)
-      .catch(() => {});
+    try {
+      require("electron")
+        .shell.openExternal(url)
+        .catch(() => {});
+    } catch (_) {
+      /* Neither uTools nor Electron shell is available in this host. */
+    }
   },
   onEnter(callback) {
     enterListeners.add(callback);

@@ -345,4 +345,26 @@ describe("preload 生命周期", () => {
     window.aiAssistant.openExternal("mailto:a@example.com");
     expect(opened).toEqual(["mailto:a@example.com"]);
   });
+  it("electron 模块不可用时 openExternal 回退不抛异常", () => {
+    const window: any = {};
+    runInNewContext(
+      readFileSync(new URL("../public/preload.js", import.meta.url), "utf8"),
+      {
+        utools: {
+          onPluginEnter: () => {},
+          onPluginOut: () => {},
+        },
+        window,
+        require: (path: string) => {
+          if (path === "electron") throw new Error("module not found");
+          return path.includes("storage")
+            ? { createStorage }
+            : { startRequest: vi.fn(() => ({ cancel: vi.fn() })) };
+        },
+      },
+    );
+    expect(() =>
+      window.aiAssistant.openExternal("https://example.com"),
+    ).not.toThrow();
+  });
 });

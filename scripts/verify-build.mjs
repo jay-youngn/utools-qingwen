@@ -26,4 +26,12 @@ assert.equal(
   JSON.parse(await readFile("dist/package.json", "utf8")).type,
   "commonjs",
 );
-console.log("构建检查通过：入口齐全、资源使用相对路径、preload 源码原样保留。");
+const pkg = JSON.parse(await readFile("package.json", "utf8"));
+const expected = process.env.PLUGIN_VERSION;
+if (expected && expected !== pkg.version)
+  throw new Error(
+    `PLUGIN_VERSION (${expected}) 与 package.json (${pkg.version}) 不一致`,
+  );
+console.log(
+  `构建检查通过：入口齐全、资源使用相对路径、preload 源码原样保留；版本 ${pkg.version}${expected ? "（已核对）" : "（打包 UPXS 时请保持一致）"}。`,
+);

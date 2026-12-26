@@ -12,7 +12,9 @@ const {
 
 function redact(value, apiKey) {
   let text = String(value || "未知错误");
-  if (apiKey) text = text.split(apiKey).join("[已隐藏密钥]");
+  // Short keys (e.g. "key") would replace ordinary words inside error messages.
+  if (apiKey && apiKey.length >= 6)
+    text = text.split(apiKey).join("[已隐藏密钥]");
   return text
     .replace(/Bearer\s+[^\s"'<]+/gi, "Bearer [已隐藏密钥]")
     .slice(0, 1500);

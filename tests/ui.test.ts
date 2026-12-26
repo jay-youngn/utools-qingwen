@@ -661,27 +661,60 @@ describe("安全边界与完整配置流程", () => {
       mock.bridge.searchMessages,
     );
     vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.useFakeTimers();
+    const settle = async () => {
+      vi.advanceTimersByTime(150);
+      await nextTick();
+    };
     const wrapper = mount(App);
     expect(wrapper.findAll(".conversation-row")).toHaveLength(2);
     const input = wrapper.get('input[aria-label="搜索聊天"]');
     await input.setValue("西湖");
-    await nextTick();
+    await settle();
     expect(wrapper.findAll(".conversation-row")).toHaveLength(1);
     expect(wrapper.get(".conversation-title").text()).toBe("旅行计划");
     expect(wrapper.get(".conversation-snippet").text()).toContain("西湖");
     await input.setValue("代码评审");
-    await nextTick();
+    await settle();
     expect(wrapper.findAll(".conversation-row")).toHaveLength(1);
     expect(wrapper.get(".conversation-title").text()).toBe("代码评审");
     expect(wrapper.find(".conversation-snippet").exists()).toBe(false);
     await input.setValue("不存在的关键词");
-    await nextTick();
+    await settle();
     expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
     expect(wrapper.text()).toContain("没有匹配的聊天");
     await wrapper.get('[aria-label="清除搜索"]').trigger("click");
     await nextTick();
     expect(wrapper.findAll(".conversation-row")).toHaveLength(2);
     wrapper.unmount();
+    vi.useRealTimers();
+  });
+  it("侧栏搜索防抖，连续输入只读取一次消息索引", async () => {
+    const mock = memoryBridge({
+      conversations: [seedConversation("c1", "旅行计划", 20)],
+      messages: [seedMessage("m1", "c1", "想去杭州看西湖")],
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
+    vi.spyOn(bridge, "searchMessages").mockImplementation(
+      mock.bridge.searchMessages,
+    );
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.useFakeTimers();
+    const wrapper = mount(App);
+    const input = wrapper.get('input[aria-label="搜索聊天"]');
+    await input.setValue("西");
+    vi.advanceTimersByTime(80);
+    await input.setValue("西湖");
+    vi.advanceTimersByTime(80);
+    expect(mock.bridge.searchMessages).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(70);
+    await nextTick();
+    expect(mock.bridge.searchMessages).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+    vi.useRealTimers();
   });
   it("长聊天默认渲染最近一页消息并可加载更早", async () => {
     const mock = memoryBridge({

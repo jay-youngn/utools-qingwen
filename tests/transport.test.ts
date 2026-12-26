@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url);
 const {
   startRequest,
   probeConnection,
+  redact,
 } = require("../public/lib/transport.cjs");
 const { SSEParser } = require("../public/lib/sse.cjs");
 const servers: Server[] = [];
@@ -512,5 +513,12 @@ describe("原生 HTTP 集成", () => {
     expect(result.message).toContain("认证失败");
     expect(result.message).toContain("[已隐藏密钥]");
     expect(result.message).not.toContain("synthetic-secret");
+  });
+  it("短密钥不破坏错误文本，长密钥和 Bearer 凭证仍被遮罩", () => {
+    expect(redact("invalid api key", "key")).toBe("invalid api key");
+    expect(redact("denied: synthetic-secret", "synthetic-secret")).toBe(
+      "denied: [已隐藏密钥]",
+    );
+    expect(redact("Bearer abc-123", "abc-123")).toBe("Bearer [已隐藏密钥]");
   });
 });

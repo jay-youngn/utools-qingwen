@@ -51,9 +51,21 @@ const { state } = store;
 const selectedAssistant = computed(() => store.assistant());
 const chat = computed(() => store.conversation());
 const searchQuery = ref("");
+const appliedQuery = ref("");
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+watch(searchQuery, (value) => {
+  clearTimeout(searchTimer);
+  if (!value.trim()) {
+    appliedQuery.value = "";
+    return;
+  }
+  searchTimer = setTimeout(() => {
+    appliedQuery.value = value;
+  }, 150);
+});
 const chatMatches = computed(() =>
-  searchQuery.value.trim()
-    ? store.searchConversations(state.assistantId, searchQuery.value)
+  appliedQuery.value.trim()
+    ? store.searchConversations(state.assistantId, appliedQuery.value)
     : null,
 );
 const chats = computed(() => {
@@ -492,6 +504,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("scroll", onMenuDismiss, true);
   window.removeEventListener("resize", onMenuDismiss);
   clearTimeout(toastTimer);
+  clearTimeout(searchTimer);
   saveDrafts();
 });
 </script>
