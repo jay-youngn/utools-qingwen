@@ -250,8 +250,8 @@ function removeConfirmed() {
           >
         </div>
         <p v-if="form.keyMissing" class="key-missing" role="status">
-          此供应商标记了已保存密钥，但本机加密存储中找不到它（密钥不随 uTools
-          云端同步）。请重新填写 API Key 并保存。
+          此供应商标记了已保存密钥，但本机加密存储中找不到它（可能是云端同步尚未完成，或本地数据被清理）。请重新填写
+          API Key 并保存。
         </p>
         <div class="section-label">
           <span>可用模型</span
