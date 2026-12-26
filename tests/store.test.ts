@@ -30,6 +30,16 @@ describe("聊天状态与持久化", () => {
     expect(() => store.send("问题")).toThrow("选择模型");
     expect(mock.bridge.start).not.toHaveBeenCalled();
   });
+  it("本机缺失密钥时发送给出友好报错，不创建聊天与请求", () => {
+    const mock = memoryBridge({
+      providers: [{ ...provider, hasApiKey: true, keyMissing: true }],
+    });
+    const store = createChatStore(mock.bridge);
+    expect(() => store.send("问题")).toThrow("模型供应商」重新填写");
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    expect(store.state.conversations).toHaveLength(0);
+    expect(store.state.messages).toHaveLength(0);
+  });
   it("首次读取失败后重试，仍恢复中断的提问", () => {
     const mock = memoryBridge();
     const original = createChatStore(mock.bridge);

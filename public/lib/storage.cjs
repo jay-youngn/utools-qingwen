@@ -245,7 +245,14 @@ function createStorage(utools) {
     if (key) store.setItem(`${PREFIX}key/${provider.id}`, key);
     else store.removeItem(`${PREFIX}key/${provider.id}`);
     try {
-      return save("provider", { ...provider, hasApiKey: Boolean(key) });
+      // Editing other fields on a device that lacks the synced key must not
+      // drop the "has key" mark; only an explicit key change updates it.
+      const hasApiKey =
+        newKey === undefined
+          ? Boolean(previousKey) || Boolean(provider.hasApiKey)
+          : Boolean(key);
+      const saved = save("provider", { ...provider, hasApiKey });
+      return keyMissing(saved) ? { ...saved, keyMissing: true } : saved;
     } catch (error) {
       if (previousKey)
         store.setItem(`${PREFIX}key/${provider.id}`, previousKey);

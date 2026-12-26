@@ -71,6 +71,26 @@ describe("uTools 数据存储适配", () => {
     expect(storage.load().providers[0]).toMatchObject({ hasApiKey: true });
     expect(storage.load().providers[0].keyMissing).toBeUndefined();
   });
+  it("本机缺失密钥时不填密钥保存，保留已保存标记与缺失提示", () => {
+    const { storage, docs, secrets } = database();
+    storage.saveProvider({ id: "p1", name: "测试" }, "device-a-key");
+    secrets.clear();
+    const loaded = storage.load();
+    const saved = storage.saveProvider(
+      { ...loaded.providers[0], name: "改个名" },
+      undefined,
+    );
+    expect(saved).toMatchObject({ hasApiKey: true, keyMissing: true });
+    expect(storage.load().providers[0]).toMatchObject({
+      name: "改个名",
+      hasApiKey: true,
+      keyMissing: true,
+    });
+    expect(JSON.stringify([...docs.values()])).not.toContain("keyMissing");
+    storage.saveProvider(storage.load().providers[0], "");
+    expect(storage.load().providers[0]).toMatchObject({ hasApiKey: false });
+    expect(storage.load().providers[0].keyMissing).toBeUndefined();
+  });
   it("写入正确 revision，消息独立落库", () => {
     const { storage, docs } = database();
     storage.save("assistant", { id: "a1", name: "助手" });

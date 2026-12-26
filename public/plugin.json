@@ -2,12 +2,12 @@
   "main": "index.html",
   "logo": "logo.png",
   "preload": "preload.js",
-  "pluginSetting": { "single": true, "height": 640 },
+  "pluginSetting": { "single": true },
   "features": [
     {
       "code": "ai-assistant",
       "explain": "与你的 AI 助手对话",
-      "cmds": ["AI 助手"]
+      "cmds": ["AI 助手", "AI 聊天", "模型对话"]
     }
   ]
 }

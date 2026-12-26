@@ -103,7 +103,12 @@ export function memoryBridge(seed: Partial<Snapshot> = {}) {
         if (key) secrets.set(value.id, key);
         else secrets.delete(value.id);
       }
-      const record = clone({ ...value, hasApiKey: secrets.has(value.id) });
+      const hasApiKey =
+        key === undefined
+          ? secrets.has(value.id) || Boolean(value.hasApiKey)
+          : secrets.has(value.id);
+      const record = clone({ ...value, hasApiKey, keyMissing: undefined });
+      if (hasApiKey && !secrets.has(value.id)) record.keyMissing = true;
       const index = data.providers.findIndex((item) => item.id === value.id);
       if (index < 0) data.providers.push(record);
       else data.providers[index] = record;

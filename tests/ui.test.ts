@@ -119,6 +119,29 @@ describe("设置与消息界面", () => {
     expect(wrapper.find(".key-missing").exists()).toBe(false);
     wrapper.unmount();
   });
+  it("缺失密钥时仅改名称保存，提示仍在且已保存标记不丢", async () => {
+    const mock = memoryBridge({
+      providers: [{ ...provider, hasApiKey: true, keyMissing: true }],
+    });
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(ProviderSettings, {
+      props: { store, preview: false },
+    });
+    await wrapper.get('input[maxlength="80"]').setValue("改个名");
+    await wrapper.get("form").trigger("submit");
+    expect(mock.bridge.saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ id: provider.id, name: "改个名" }),
+      undefined,
+    );
+    expect(wrapper.get(".key-missing").text()).toContain(
+      "本机加密存储中找不到",
+    );
+    expect(store.state.providers[0]).toMatchObject({
+      hasApiKey: true,
+      keyMissing: true,
+    });
+    wrapper.unmount();
+  });
   it("供应商测试连接展示成功与失败结果，并把表单与密钥传给存储层", async () => {
     const mock = memoryBridge();
     vi.mocked(mock.bridge.testConnection)

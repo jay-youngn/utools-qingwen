@@ -474,6 +474,8 @@ export function createChatStore(bridge: Bridge) {
     const provider = state.providers.find((item) => item.id === providerId);
     if (!provider || !provider.models.some((model) => model.id === modelId))
       throw new Error("请先添加供应商并选择模型");
+    if (provider.keyMissing)
+      throw new Error("本机缺少此供应商的 API Key，请到「模型供应商」重新填写");
     const pendingParameters = chat ? undefined : pending?.parameters;
     const invalid = validateParameters(
       chat?.parameters ?? pendingParameters ?? assistantParameters(selected),
