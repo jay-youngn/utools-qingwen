@@ -249,7 +249,7 @@ export function searchEmoji(query: string): EmojiItem[] {
   return ALL_EMOJI.filter((item) => item.keywords.toLowerCase().includes(term));
 }
 
-const RECENT_KEY = "ai-assistant:recent-avatars";
+const RECENT_KEY = "qingwen:recent-avatars";
 const RECENT_LIMIT = 8;
 export function recentAvatars(): string[] {
   try {

@@ -770,7 +770,7 @@ describe("安全边界与完整配置流程", () => {
     wrapper.unmount();
   });
   it("草稿持久化，重新打开后仍在，发送后清除", async () => {
-    localStorage.removeItem("ai-assistant:drafts");
+    localStorage.removeItem("qingwen:drafts");
     const mock = memoryBridge({ conversations: [], messages: [] });
     vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
     vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
@@ -778,15 +778,13 @@ describe("安全边界与完整配置流程", () => {
     const first = mount(App);
     await first.get('[aria-label="输入消息"]').setValue("尚未发送的草稿");
     first.unmount();
-    expect(localStorage.getItem("ai-assistant:drafts")).toContain(
-      "尚未发送的草稿",
-    );
+    expect(localStorage.getItem("qingwen:drafts")).toContain("尚未发送的草稿");
     const second = mount(App);
     const textarea = second.get<HTMLTextAreaElement>('[aria-label="输入消息"]');
     expect(textarea.element.value).toBe("尚未发送的草稿");
     await second.get('[aria-label="发送消息"]').trigger("click");
     second.unmount();
-    expect(localStorage.getItem("ai-assistant:drafts")).toBeNull();
+    expect(localStorage.getItem("qingwen:drafts")).toBeNull();
   });
   it("侧栏会话菜单可重命名指定会话并查看其系统提示词", async () => {
     const mock = memoryBridge({

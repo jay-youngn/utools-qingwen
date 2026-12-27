@@ -146,7 +146,7 @@ const scrollArea = ref<HTMLElement>();
 const followScroll = ref(true);
 const toast = ref("");
 let toastTimer: ReturnType<typeof setTimeout>;
-const DRAFTS_KEY = "ai-assistant:drafts";
+const DRAFTS_KEY = "qingwen:drafts";
 function loadDrafts() {
   try {
     const raw = localStorage.getItem(DRAFTS_KEY);
