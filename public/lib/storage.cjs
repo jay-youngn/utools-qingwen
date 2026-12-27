@@ -1,6 +1,6 @@
 "use strict";
 
-const PREFIX = "simple-ai/";
+const PREFIX = "qingwen/";
 // Marks that legacy flat message docs were re-keyed under their conversation.
 const MESSAGE_SCOPE_MARKER = `${PREFIX}meta/message-scope`;
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -68,9 +68,9 @@ function createStorage(utools) {
       return doc.value;
     });
   }
-  // Older builds stored messages under simple-ai/message/<id>, which makes
+  // Older builds stored messages under <prefix>message/<id>, which makes
   // per-conversation loading impossible. Re-key them once under
-  // simple-ai/message/<conversationId>/<id>, then record a marker.
+  // <prefix>message/<conversationId>/<id>, then record a marker.
   function ensureMigrated() {
     if (migrated) return;
     if (utools.db.get(MESSAGE_SCOPE_MARKER)) {

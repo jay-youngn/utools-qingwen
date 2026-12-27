@@ -96,7 +96,7 @@ describe("uTools 数据存储适配", () => {
     storage.save("assistant", { id: "a1", name: "助手" });
     storage.save("assistant", { id: "a1", name: "新名" });
     storage.save("message", { id: "m1", content: "文本" });
-    expect(docs.get("simple-ai/assistant/a1")._rev).toBe("2");
+    expect(docs.get("qingwen/assistant/a1")._rev).toBe("2");
     expect(docs.size).toBe(2);
     expect(storage.load().assistants[0].name).toBe("新名");
   });
@@ -152,7 +152,7 @@ describe("uTools 数据存储适配", () => {
       role: "user",
       content: "另一个会话",
     });
-    expect(docs.has("simple-ai/message/c1/m1")).toBe(true);
+    expect(docs.has("qingwen/message/c1/m1")).toBe(true);
     expect("messages" in storage.load()).toBe(false);
     expect(
       storage
@@ -184,7 +184,7 @@ describe("uTools 数据存储适配", () => {
   it("旧版平铺消息文档迁移到会话目录且只迁移一次", () => {
     const { storage, docs, utools } = database();
     const seed = (id: string, conversationId: string, content: string) => ({
-      _id: `simple-ai/message/${id}`,
+      _id: `qingwen/message/${id}`,
       _rev: "1",
       schemaVersion: 1,
       value: {
@@ -196,13 +196,13 @@ describe("uTools 数据存储适配", () => {
         createdAt: 1,
       },
     });
-    docs.set("simple-ai/message/m1", seed("m1", "c1", "旧消息"));
-    docs.set("simple-ai/message/m2", seed("m2", "c2", "另一个旧消息"));
+    docs.set("qingwen/message/m1", seed("m1", "c1", "旧消息"));
+    docs.set("qingwen/message/m2", seed("m2", "c2", "另一个旧消息"));
     expect(storage.listMessages("c1").map((item: any) => item.id)).toEqual([
       "m1",
     ]);
-    expect(docs.has("simple-ai/message/c1/m1")).toBe(true);
-    expect(docs.has("simple-ai/message/m1")).toBe(false);
+    expect(docs.has("qingwen/message/c1/m1")).toBe(true);
+    expect(docs.has("qingwen/message/m1")).toBe(false);
     expect(utools.db.put).toHaveBeenCalledWith(
       expect.not.objectContaining({ _rev: expect.anything() }),
     );
@@ -215,13 +215,12 @@ describe("uTools 数据存储适配", () => {
     const fullScans = () =>
       vi
         .mocked(utools.db.allDocs)
-        .mock.calls.filter(([prefix]) => prefix === "simple-ai/message/")
-        .length;
+        .mock.calls.filter(([prefix]) => prefix === "qingwen/message/").length;
     const scans = fullScans();
     storage.listMessages("c1");
     storage.listMessages("c2");
     expect(fullScans()).toBe(scans);
-    expect(utools.db.get("simple-ai/meta/message-scope")).toBeTruthy();
+    expect(utools.db.get("qingwen/meta/message-scope")).toBeTruthy();
   });
 });
 
