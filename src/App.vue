@@ -518,7 +518,7 @@ onBeforeUnmount(() => {
     />
     <aside class="sidebar" :class="{ 'is-open': sidebarOpen }">
       <div class="brand">
-        <img src="/logo.png" alt="" /><span>AI 助手</span
+        <img src="/logo.png" alt="" /><span>轻问</span
         ><button
           class="icon-button mobile-only"
           aria-label="收起侧栏"
