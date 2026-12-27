@@ -110,3 +110,7 @@ npm exec --yes --package=node@16.20.2 -- node tests/preload-runtime.cjs
 - [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
 - [Responses 流式事件](https://developers.openai.com/api/docs/guides/streaming-responses)
 - [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+
+## 许可证
+
+[MIT](./LICENSE)
