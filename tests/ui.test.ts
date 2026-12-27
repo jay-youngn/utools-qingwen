@@ -769,6 +769,122 @@ describe("安全边界与完整配置流程", () => {
     expect(wrapper.find(".load-older").exists()).toBe(false);
     wrapper.unmount();
   });
+  it("缺失回复提示不计入分页，仅最后未匹配提问可重试，远端回复到达后消失", async () => {
+    const pairs = Array.from({ length: 38 }, (_, index) =>
+      seedMessage(
+        `m${index}`,
+        "c1",
+        `消息 ${index}`,
+        index % 2 === 0 ? "user" : "assistant",
+        index + 2,
+        `turn-${Math.floor(index / 2)}`,
+      ),
+    );
+    const last = seedMessage("last", "c1", "最新提问", "user", 50);
+    const mock = memoryBridge({
+      conversations: [seedConversation("c1", "长对话", 20)],
+      messages: [
+        seedMessage("old", "c1", "很久以前的未回复提问"),
+        ...pairs,
+        last,
+      ],
+    });
+    let sync: () => void = () => {};
+    vi.spyOn(bridge, "onDataChange").mockImplementation((callback) => {
+      sync = callback;
+      return () => {};
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    const wrapper = mount(App);
+    await wrapper.get(".conversation-item").trigger("click");
+    expect(wrapper.findAll(".message")).toHaveLength(30);
+    expect(wrapper.get(".load-older").text()).toContain("10 条");
+    expect(wrapper.text()).toContain("另一设备可能仍在生成");
+    expect(wrapper.text()).toContain("可能重复请求");
+    expect(wrapper.findAll(".message-status")).toHaveLength(1);
+    await wrapper.get(".load-older").trigger("click");
+    expect(wrapper.findAll(".message")).toHaveLength(40);
+    expect(wrapper.findAll(".message-status")).toHaveLength(2);
+    const retries = wrapper
+      .findAll("button")
+      .filter((item) => item.text() === "重试回复");
+    expect(retries).toHaveLength(1);
+    expect(mock.bridge.save).not.toHaveBeenCalled();
+    mock.data.messages.push(
+      seedMessage("reply", "c1", "远端回复", "assistant", 51, last.turnId),
+    );
+    await retries[0]!.trigger("click");
+    expect(wrapper.text()).toContain("远端回复");
+    expect(
+      wrapper.findAll("button").filter((item) => item.text() === "重试回复"),
+    ).toHaveLength(0);
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    sync();
+    await nextTick();
+    expect(wrapper.findAll(".message")).toHaveLength(41);
+    expect(mock.data.messages).toHaveLength(41);
+    wrapper.unmount();
+  });
+  it("缺失回复手动重试开始后隐藏提示，停止仍显示真实取消状态", async () => {
+    const last = seedMessage("last", "c1", "等待回复的问题");
+    const mock = memoryBridge({
+      conversations: [seedConversation("c1", "会话", 1)],
+      messages: [last],
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    vi.spyOn(bridge, "cancel").mockImplementation(mock.bridge.cancel);
+    const wrapper = mount(App);
+    await wrapper.get(".conversation-item").trigger("click");
+    await wrapper
+      .findAll("button")
+      .find((item) => item.text() === "重试回复")!
+      .trigger("click");
+    expect(wrapper.text()).not.toContain("尚未收到回复");
+    expect(wrapper.find('[aria-label="正在生成"]').exists()).toBe(true);
+    expect(mock.latest().input.messages).toEqual([
+      { role: "user", content: last.content },
+    ]);
+    await wrapper.get('[aria-label="停止生成"]').trigger("click");
+    expect(wrapper.text()).toContain("已停止生成");
+    expect(wrapper.text()).not.toContain("尚未收到回复");
+    expect(mock.data.messages).toHaveLength(2);
+    wrapper.unmount();
+  });
+  it("缺失回复重试读取失败显示错误并保留提示，不发模型请求", async () => {
+    const mock = memoryBridge({
+      conversations: [seedConversation("c1", "会话", 1)],
+      messages: [seedMessage("last", "c1", "等待回复的问题")],
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
+    vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    const wrapper = mount(App);
+    await wrapper.get(".conversation-item").trigger("click");
+    vi.mocked(mock.bridge.loadMessages).mockImplementationOnce(() => {
+      throw new Error("数据库暂时无法读取");
+    });
+    await wrapper
+      .findAll("button")
+      .find((item) => item.text() === "重试回复")!
+      .trigger("click");
+    expect(wrapper.get(".error-banner").text()).toContain("数据库暂时无法读取");
+    expect(wrapper.text()).toContain("尚未收到回复");
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    expect(mock.data.messages).toHaveLength(1);
+    wrapper.unmount();
+  });
   it("草稿持久化，重新打开后仍在，发送后清除", async () => {
     localStorage.removeItem("qingwen:drafts");
     const mock = memoryBridge({ conversations: [], messages: [] });
@@ -983,6 +1099,142 @@ describe("Emoji 头像", () => {
     expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
       "编辑助手",
     );
+    wrapper.unmount();
+  });
+});
+
+describe("供应商连接测试失效", () => {
+  const changes = [
+    ["根地址", 'input[type="url"]', "https://changed.example/v1"],
+    ["协议", "select", "responses"],
+    ["Token 字段", ".advanced-field select", "max_tokens"],
+    ["模型 ID", '[aria-label="模型 ID 1"]', "changed-model"],
+    ["模型名称", '[aria-label="模型名称 1"]', "新模型名称"],
+    ["密钥", 'input[type="password"]', "synthetic-new-key"],
+    ["清除密钥", 'input[type="checkbox"]', true],
+    ["添加模型", "", ""],
+    ["移除模型", '[aria-label="移除模型 2"]', ""],
+    ["切换供应商", ".provider-item", ""],
+  ] as const;
+  const setup = () => {
+    const configured = {
+      ...provider,
+      hasApiKey: true,
+      protocol: "chat-completions" as const,
+      models: [...provider.models, { id: "second-model", name: "第二模型" }],
+    };
+    const mock = memoryBridge({
+      providers: [
+        configured,
+        { ...configured, id: "provider-2", name: "第二供应商" },
+      ],
+    });
+    const wrapper = mount(ProviderSettings, {
+      props: { store: createChatStore(mock.bridge), preview: false },
+    });
+    const button = () =>
+      wrapper
+        .findAll("button")
+        .find((item) => /测试连接|测试中/.test(item.text()))!;
+    const change = async (
+      label: string,
+      selector: string,
+      value: string | boolean,
+    ) => {
+      if (label === "添加模型") {
+        await wrapper
+          .findAll("button")
+          .find((item) => item.text().includes("添加模型"))!
+          .trigger("click");
+      } else if (label === "移除模型") {
+        await wrapper.get(selector).trigger("click");
+      } else if (label === "切换供应商") {
+        await wrapper.findAll(selector)[1]!.trigger("click");
+      } else {
+        await wrapper.get(selector).setValue(value);
+      }
+    };
+    return { mock, wrapper, button, change };
+  };
+
+  it.each(changes)(
+    "测试中修改%s会解除等待并忽略旧返回",
+    async (label, selector, value) => {
+      const { mock, wrapper, button, change } = setup();
+      let finish!: (result: { ok: boolean; message: string }) => void;
+      vi.mocked(mock.bridge.testConnection).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      await button().trigger("click");
+      expect(button().attributes("disabled")).toBeDefined();
+      await change(label, selector, value);
+      expect(button().attributes("disabled")).toBeUndefined();
+      finish({ ok: true, message: "过期连接成功" });
+      await flushPromises();
+      expect(wrapper.find(".test-result").exists()).toBe(false);
+      expect(mock.bridge.saveProvider).not.toHaveBeenCalled();
+      if (label === "清除密钥") {
+        await button().trigger("click");
+        await flushPromises();
+        expect(mock.bridge.testConnection).toHaveBeenLastCalledWith(
+          expect.objectContaining({ apiKey: "" }),
+        );
+      }
+      wrapper.unmount();
+    },
+  );
+
+  it.each(changes)(
+    "已有测试结果在修改%s后立即消失",
+    async (label, selector, value) => {
+      const { wrapper, button, change } = setup();
+      await button().trigger("click");
+      await flushPromises();
+      expect(wrapper.find(".test-result.ok").exists()).toBe(true);
+      await change(label, selector, value);
+      expect(wrapper.find(".test-result").exists()).toBe(false);
+      wrapper.unmount();
+    },
+  );
+
+  it("乱序返回不会结束较新的测试或覆盖其结果", async () => {
+    const { mock, wrapper, button } = setup();
+    const pending: ((result: { ok: boolean; message: string }) => void)[] = [];
+    vi.mocked(mock.bridge.testConnection).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+    await button().trigger("click");
+    await wrapper
+      .get('input[type="url"]')
+      .setValue("https://second.example/v1");
+    await button().trigger("click");
+    pending[0]!({ ok: false, message: "第一轮过期失败" });
+    await flushPromises();
+    expect(button().attributes("disabled")).toBeDefined();
+    expect(wrapper.find(".test-result").exists()).toBe(false);
+    await wrapper.get('[aria-label="模型 ID 1"]').setValue("third-model");
+    await button().trigger("click");
+    expect(mock.bridge.testConnection).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        model: "third-model",
+        provider: expect.objectContaining({
+          baseUrl: "https://second.example/v1",
+        }),
+      }),
+    );
+    pending[2]!({ ok: true, message: "第三轮成功" });
+    await flushPromises();
+    expect(wrapper.get(".test-result.ok").text()).toContain("第三轮成功");
+    pending[1]!({ ok: false, message: "第二轮过期失败" });
+    await flushPromises();
+    expect(wrapper.get(".test-result.ok").text()).toContain("第三轮成功");
+    expect(button().attributes("disabled")).toBeUndefined();
     wrapper.unmount();
   });
 });

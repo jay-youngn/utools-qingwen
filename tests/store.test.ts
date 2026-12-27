@@ -40,7 +40,7 @@ describe("聊天状态与持久化", () => {
     expect(store.state.conversations).toHaveLength(0);
     expect(store.state.messages).toHaveLength(0);
   });
-  it("首次读取失败后重试，仍恢复中断的提问", () => {
+  it("首次读取失败后重试，仅派生尚未回复提示", () => {
     const mock = memoryBridge();
     const original = createChatStore(mock.bridge);
     original.send("中断问题");
@@ -55,7 +55,11 @@ describe("聊天状态与持久化", () => {
     expect(reopened.state.error).toBe("");
     expect(reopened.state.messages).toHaveLength(0);
     reopened.selectConversation(chatId);
-    expect(reopened.state.messages.at(-1)!.status).toBe("cancelled");
+    expect(reopened.state.messages).toHaveLength(1);
+    expect(
+      reopened.unansweredMessages(chatId).map((item) => item.content),
+    ).toEqual(["中断问题"]);
+    expect(mock.data.messages).toHaveLength(1);
   });
   it("提示词修改仅影响新聊天，模型切换保留参数", () => {
     const { bridge } = memoryBridge();
@@ -142,10 +146,170 @@ describe("聊天状态与持久化", () => {
     store.send("中断的问题");
     const reopened = createChatStore(mock.bridge);
     reopened.selectConversation(chat.id);
-    expect(reopened.state.messages.at(-1)!.status).toBe("cancelled");
+    expect(reopened.state.messages.at(-1)!.role).toBe("user");
+    expect(reopened.unansweredMessages(chat.id)).toHaveLength(1);
     reopened.send("", reopened.state.messages.at(-1)!.id);
     expect(mock.latest().input.instructions).toBe(assistant.systemPrompt);
     expect(mock.data.messages.filter((m) => m.role === "user")).toHaveLength(1);
+  });
+  it("双 store 同步打开和反复重载不落库伪回复，真实回复到达后提示消失", () => {
+    const mock = memoryBridge();
+    const deviceA = createChatStore(mock.bridge);
+    deviceA.send("设备 A 的问题");
+    const request = mock.latest();
+    const chatId = deviceA.state.conversationId;
+    const user = mock.data.messages[0]!;
+    const deviceB = createChatStore(mock.bridge);
+    vi.mocked(mock.bridge.save).mockClear();
+    deviceB.selectConversation(chatId);
+    deviceB.reload();
+    deviceB.reload();
+    expect(mock.bridge.save).not.toHaveBeenCalled();
+    expect(deviceB.state.messages).toEqual([user]);
+    expect(deviceB.unansweredMessages(chatId)).toEqual([user]);
+    expect(deviceA.unansweredMessages(chatId)).toEqual([]);
+    expect(
+      deviceB.searchConversations(assistant.id, "尚未收到回复").ids.size,
+    ).toBe(0);
+    request.emit({
+      type: "done",
+      status: "completed",
+      text: "设备 A 的真实回复",
+    });
+    deviceB.reload();
+    expect(deviceB.unansweredMessages(chatId)).toEqual([]);
+    expect(deviceB.state.messages).toHaveLength(2);
+    expect(
+      mock.data.messages.filter((item) => item.role === "assistant"),
+    ).toHaveLength(1);
+    deviceB.send("下一个问题");
+    expect(mock.latest().input.messages).toEqual([
+      { role: "user", content: "设备 A 的问题" },
+      { role: "assistant", content: "设备 A 的真实回复" },
+      { role: "user", content: "下一个问题" },
+    ]);
+  });
+  it("手动重试前读取数据库，回复已同步则刷新且不发送或删除", () => {
+    const mock = memoryBridge();
+    const original = createChatStore(mock.bridge);
+    original.send("问题");
+    const chatId = original.state.conversationId;
+    const reopened = createChatStore(mock.bridge);
+    reopened.selectConversation(chatId);
+    const user = reopened.state.messages[0]!;
+    mock
+      .latest()
+      .emit({ type: "done", status: "completed", text: "刚到的回复" });
+    vi.mocked(mock.bridge.start).mockClear();
+    vi.mocked(mock.bridge.save).mockClear();
+    reopened.send("", user.id);
+    expect(reopened.state.messages.at(-1)!.content).toBe("刚到的回复");
+    expect(reopened.unansweredMessages(chatId)).toEqual([]);
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    expect(mock.bridge.save).not.toHaveBeenCalled();
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+  });
+  it("手动重试缺失回复复用用户和 turnId，保留之前的历史记录", () => {
+    const mock = memoryBridge();
+    const original = createChatStore(mock.bridge);
+    original.send("已完成的问题");
+    mock.latest().emit({ type: "done", status: "completed", text: "历史回答" });
+    original.send("待回复的问题");
+    const reopened = createChatStore(mock.bridge);
+    reopened.selectConversation(original.state.conversationId);
+    const user = reopened.state.messages.at(-1)!;
+    const persisted = structuredClone(mock.data.messages);
+    reopened.send("", user.id);
+    expect(mock.latest().input.messages).toEqual([
+      { role: "user", content: "已完成的问题" },
+      { role: "assistant", content: "历史回答" },
+      { role: "user", content: "待回复的问题" },
+    ]);
+    expect(mock.data.messages).toEqual(persisted);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    expect(reopened.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      turnId: user.turnId,
+      status: "generating",
+    });
+    expect(() => reopened.send("", user.id)).toThrow("正在生成");
+    mock
+      .latest()
+      .emit({ type: "done", status: "completed", text: "手动重试回复" });
+    expect(
+      mock.data.messages.filter((item) => item.turnId === user.turnId),
+    ).toHaveLength(2);
+    expect(
+      mock.data.messages.filter((item) => item.id === user.id),
+    ).toHaveLength(1);
+  });
+  it("手动重试读取失败、末轮变化或提问被删除时不发请求", () => {
+    const mock = memoryBridge();
+    const original = createChatStore(mock.bridge);
+    original.send("待回复的问题");
+    const reopened = createChatStore(mock.bridge);
+    reopened.selectConversation(original.state.conversationId);
+    const user = reopened.state.messages[0]!;
+    vi.mocked(mock.bridge.start).mockClear();
+    vi.mocked(mock.bridge.loadMessages).mockImplementationOnce(() => {
+      throw new Error("同步数据库读取失败");
+    });
+    expect(() => reopened.send("", user.id)).toThrow("同步数据库读取失败");
+    expect(reopened.state.messages).toEqual([user]);
+    mock.data.messages.push({
+      ...user,
+      id: "new-user",
+      turnId: "new-turn",
+      createdAt: user.createdAt + 5,
+    });
+    expect(() => reopened.send("", user.id)).toThrow("提问已变化");
+    expect(reopened.state.messages).toHaveLength(2);
+    expect(() => reopened.send("", user.id)).toThrow("仅可重试最后");
+    mock.data.messages.splice(0);
+    expect(() => reopened.send("", "new-user")).toThrow("提问已变化");
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+  });
+  it("缺失回复重试仍校验模型参数与未保存状态", () => {
+    const mock = memoryBridge();
+    const original = createChatStore(mock.bridge);
+    original.send("待回复的问题");
+    const reopened = createChatStore(mock.bridge);
+    reopened.selectConversation(original.state.conversationId);
+    const user = reopened.state.messages[0]!;
+    vi.mocked(mock.bridge.start).mockClear();
+    reopened.updateConversation({
+      ...reopened.conversation()!,
+      parameters: { ...defaultParameters(), maxTokens: 1 },
+    });
+    expect(() => reopened.send("", user.id)).toThrow("最大 Token");
+    reopened.state.unsaved[user.id] = { kind: "message", value: user };
+    vi.mocked(mock.bridge.loadMessages).mockClear();
+    expect(() => reopened.send("", user.id)).toThrow("未保存");
+    expect(mock.bridge.loadMessages).not.toHaveBeenCalled();
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+  });
+  it("历史未匹配提问不进入后续上下文，也不会因重新打开而写入记录", () => {
+    const mock = memoryBridge();
+    const original = createChatStore(mock.bridge);
+    original.send("未匹配的旧问题");
+    const reopened = createChatStore(mock.bridge);
+    reopened.selectConversation(original.state.conversationId);
+    reopened.send("新的问题");
+    expect(mock.latest().input.messages).toEqual([
+      { role: "user", content: "新的问题" },
+    ]);
+    mock.latest().emit({ type: "done", status: "completed", text: "新的回答" });
+    reopened.reload();
+    expect(
+      reopened
+        .unansweredMessages(reopened.state.conversationId)
+        .map((item) => item.content),
+    ).toEqual(["未匹配的旧问题"]);
+    expect(mock.data.messages).toHaveLength(3);
+    expect(mock.data.messages.some((item) => item.status === "cancelled")).toBe(
+      false,
+    );
   });
   it("终态保存失败保留文本并可重试保存", () => {
     const mock = memoryBridge();

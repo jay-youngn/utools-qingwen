@@ -7,6 +7,7 @@ const props = defineProps<{
   message: Message;
   assistantName: string;
   retryable?: boolean;
+  unanswered?: boolean;
 }>();
 const emit = defineEmits<{
   copy: [text: string];
@@ -121,6 +122,13 @@ function contentClick(event: MouseEvent) {
         aria-label="正在生成"
         ><i /><i /><i
       /></span>
+      <div v-if="unanswered" class="message-status" role="status">
+        <AlertCircle :size="14" /><span
+          >尚未收到回复<small
+            >另一设备可能仍在生成；手动重试可能重复请求并产生额外费用。</small
+          ></span
+        >
+      </div>
       <div
         v-if="message.status !== 'completed' && message.status !== 'generating'"
         class="message-status"
@@ -133,14 +141,14 @@ function contentClick(event: MouseEvent) {
       </div>
       <div
         v-if="
-          message.role === 'assistant' &&
+          (message.role === 'assistant' || unanswered) &&
           message.status !== 'generating' &&
           (message.content || retryable)
         "
         class="message-actions"
       >
         <button
-          v-if="message.content"
+          v-if="message.role === 'assistant' && message.content"
           class="text-button"
           aria-label="复制回复"
           @click="copy"
@@ -149,7 +157,7 @@ function contentClick(event: MouseEvent) {
             copied ? "已复制" : "复制"
           }}</button
         ><button v-if="retryable" class="text-button" @click="emit('retry')">
-          <RotateCcw :size="12" />重新生成
+          <RotateCcw :size="12" />{{ unanswered ? "重试回复" : "重新生成" }}
         </button>
       </div>
     </div>

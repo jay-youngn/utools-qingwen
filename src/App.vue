@@ -81,6 +81,12 @@ function snippetFor(conversationId: string) {
 const messages = computed(() =>
   state.messages.filter((item) => item.conversationId === state.conversationId),
 );
+const unansweredIds = computed(
+  () =>
+    new Set(
+      store.unansweredMessages(state.conversationId).map((item) => item.id),
+    ),
+);
 const MESSAGE_PAGE_SIZE = 30;
 const visibleCount = ref(MESSAGE_PAGE_SIZE);
 const visibleMessages = computed(() => {
@@ -742,8 +748,9 @@ onBeforeUnmount(() => {
             :key="message.id"
             :message="message"
             :assistant-name="selectedAssistant?.name || '助手'"
+            :unanswered="unansweredIds.has(message.id)"
             :retryable="
-              message.role === 'assistant' &&
+              (message.role === 'assistant' || unansweredIds.has(message.id)) &&
               message.id === messages.at(-1)?.id &&
               message.status !== 'generating' &&
               !running

@@ -3,6 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import {
+  assistantAvatar,
+  assistantParameters,
+  defaultParameters,
+} from "../src/domain";
+import { createChatStore } from "../src/store";
+import type { Bridge } from "../src/types";
+import { assistant, memoryBridge, provider } from "./helpers";
 const require = createRequire(import.meta.url);
 const { createStorage } = require("../public/lib/storage.cjs");
 
@@ -39,6 +47,77 @@ function database() {
 }
 
 describe("uTools 数据存储适配", () => {
+  it("真实存储往返保留助手头像和自定义参数，修改默认值不改变既有聊天快照", () => {
+    const { storage, utools } = database();
+    storage.saveProvider(provider);
+    storage.save("assistant", assistant);
+    const openStore = () => {
+      const persisted = createStorage(utools);
+      const realBridge: Bridge = {
+        ...memoryBridge().bridge,
+        load: persisted.load,
+        save: persisted.save,
+        loadMessages: persisted.listMessages,
+      };
+      return createChatStore(realBridge);
+    };
+    const store = openStore();
+    const previous = JSON.parse(JSON.stringify(store.newConversation()));
+    const parameters = {
+      temperature: 0.35,
+      topP: 0.8,
+      maxTokens: 256,
+      historyLimit: 0,
+      stream: false,
+    };
+    store.saveAssistant({ ...assistant, avatar: "🚀", parameters });
+
+    const reloaded = openStore();
+    const saved = reloaded.state.assistants[0]!;
+    expect(saved.avatar).toBe("🚀");
+    expect(assistantParameters(saved)).toEqual(parameters);
+    expect(reloaded.state.conversations).toEqual([previous]);
+    expect(reloaded.newConversation().parameters).toEqual(parameters);
+    reloaded.saveAssistant({
+      ...saved,
+      avatar: "🌟",
+      parameters: {
+        ...parameters,
+        temperature: 1,
+        historyLimit: 8,
+        stream: true,
+      },
+    });
+    const final = openStore();
+    expect(final.state.assistants[0]!.avatar).toBe("🌟");
+    expect(
+      final.state.conversations.find((item) => item.id === previous.id),
+    ).toEqual(previous);
+    expect(
+      final.state.conversations.find((item) => item.id !== previous.id)!
+        .parameters,
+    ).toEqual(parameters);
+  });
+  it.each([
+    { label: "缺少参数", parameters: undefined },
+    { label: "部分参数", parameters: { historyLimit: 0, stream: false } },
+  ])("真实存储兼容$label的旧助手记录", ({ parameters }) => {
+    const { storage, utools } = database();
+    storage.save("assistant", { ...assistant, parameters });
+    const reloaded = createStorage(utools).load().assistants[0];
+    expect(assistantAvatar(reloaded)).toBe("✨");
+    expect(assistantParameters(reloaded)).toEqual({
+      ...defaultParameters(),
+      ...parameters,
+    });
+    storage.save("assistant", { ...reloaded, name: "编辑后的旧助手" });
+    expect(
+      assistantParameters(createStorage(utools).load().assistants[0]),
+    ).toEqual({
+      ...defaultParameters(),
+      ...parameters,
+    });
+  });
   it("API Key 只进入加密存储，返回的供应商配置不含密钥", () => {
     const { storage, docs, secrets } = database();
     const provider = {

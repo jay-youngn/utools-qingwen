@@ -61,36 +61,20 @@ export function createChatStore(bridge: Bridge) {
     }
     return messageIndex.get(conversationId) ?? [];
   }
-  // An unmatched saved user message means the process ended before an assistant result was saved.
-  function recoverConversation(conversationId: string) {
-    const list = messagesOf(conversationId);
-    let created = false;
-    for (const user of list.filter((message) => message.role === "user")) {
-      if (
-        list.some(
-          (message) =>
-            message.turnId === user.turnId && message.role === "assistant",
-        )
-      )
-        continue;
-      const reply: Message = {
-        id: makeId(),
-        conversationId: user.conversationId,
-        turnId: user.turnId,
-        role: "assistant",
-        content: "",
-        status: "cancelled",
-        createdAt: user.createdAt + 1,
-        reason: "插件已关闭，生成中断",
-      };
-      state.messages.push(reply);
-      persistTerminal("message", reply);
-      created = true;
-    }
-    if (created) {
-      state.messages.sort((a, b) => a.createdAt - b.createdAt);
-      invalidateMessages();
-    }
+  function unansweredMessages(conversationId: string) {
+    if (state.active[conversationId]) return [];
+    const list = state.messages.filter(
+      (message) => message.conversationId === conversationId,
+    );
+    const answered = new Set(
+      list
+        .filter((message) => message.role === "assistant")
+        .map((message) => message.turnId),
+    );
+    // A synced question may still be generating elsewhere; never persist a guessed terminal result.
+    return list.filter(
+      (message) => message.role === "user" && !answered.has(message.turnId),
+    );
   }
   function ensureLoaded(conversationId: string) {
     if (!conversationId || loadedConversations.has(conversationId)) return;
@@ -117,7 +101,6 @@ export function createChatStore(bridge: Bridge) {
       ...merged,
     ].sort((a, b) => a.createdAt - b.createdAt);
     invalidateMessages();
-    recoverConversation(conversationId);
   }
   function reload() {
     try {
@@ -179,7 +162,6 @@ export function createChatStore(bridge: Bridge) {
         )
       )
         state.conversationId = "";
-      for (const id of loadedConversations) recoverConversation(id);
       state.fatalError = false;
       state.error = "";
       if (!initialized) initialized = true;
@@ -462,6 +444,56 @@ export function createChatStore(bridge: Bridge) {
     if (state.fatalError) throw new Error("请先恢复数据库连接");
     let chat = conversation();
     if (chat) ensureLoaded(chat.id);
+    let unanswered: Message | undefined;
+    if (chat) {
+      if (state.active[chat.id]) throw new Error("当前聊天正在生成回复");
+      if (
+        Object.values(state.unsaved).some(
+          (entry) =>
+            ("conversationId" in entry.value
+              ? entry.value.conversationId
+              : entry.value.id) === chat!.id,
+        )
+      )
+        throw new Error("当前聊天有未保存数据，请先重试保存");
+      if (retryMessageId) {
+        const history = messagesOf(chat.id);
+        const candidate = history.find(
+          (item) => item.id === retryMessageId && item.role === "user",
+        );
+        if (candidate) {
+          if (
+            history.at(-1)?.id !== candidate.id ||
+            !unansweredMessages(chat.id).some(
+              (item) => item.id === candidate.id,
+            )
+          )
+            throw new Error("仅可重试最后一条尚未收到回复的提问");
+          // Recheck local synced storage immediately before a manual retry.
+          const incoming = bridge.loadMessages(chat.id);
+          state.messages = [
+            ...state.messages.filter(
+              (item) => item.conversationId !== chat!.id,
+            ),
+            ...incoming,
+          ].sort((a, b) => a.createdAt - b.createdAt);
+          invalidateMessages();
+          if (
+            incoming.some(
+              (item) =>
+                item.turnId === candidate.turnId && item.role === "assistant",
+            )
+          )
+            return;
+          unanswered = unansweredMessages(chat.id).find(
+            (item) =>
+              item.id === candidate.id && item.turnId === candidate.turnId,
+          );
+          if (!unanswered || messagesOf(chat.id).at(-1)?.id !== unanswered.id)
+            throw new Error("提问已变化，请查看最新聊天记录后重试");
+        }
+      }
+    }
     const selected = assistant();
     // Pending model/parameters only apply when this send creates the conversation.
     const pendingModel =
@@ -488,22 +520,25 @@ export function createChatStore(bridge: Bridge) {
           ? { ...pendingModel, parameters: pendingParameters }
           : undefined,
       );
-    if (state.active[chat.id]) throw new Error("当前聊天正在生成回复");
-    if (
-      Object.values(state.unsaved).some(
-        (entry) =>
-          ("conversationId" in entry.value
-            ? entry.value.conversationId
-            : entry.value.id) === chat!.id,
-      )
-    )
-      throw new Error("当前聊天有未保存数据，请先重试保存");
     if (!retryMessageId && !content.trim()) return;
     const chatId = chat.id;
     let user: Message;
     let reply: Message;
     let autoTitle = false;
-    if (retryMessageId) {
+    if (unanswered) {
+      user = unanswered;
+      reply = {
+        id: makeId(),
+        conversationId: chatId,
+        turnId: user.turnId,
+        role: "assistant",
+        content: "",
+        status: "generating",
+        createdAt: Math.max(Date.now(), user.createdAt + 1),
+      };
+      state.messages.push(reply);
+      invalidateMessages();
+    } else if (retryMessageId) {
       const history = messagesOf(chatId);
       const oldReply = history.find(
         (item) =>
@@ -633,6 +668,7 @@ export function createChatStore(bridge: Bridge) {
     retrySaving,
     assistant,
     conversation,
+    unansweredMessages,
     selectAssistant,
     selectConversation,
     newConversation,

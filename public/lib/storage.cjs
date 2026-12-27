@@ -20,6 +20,8 @@ const FIELDS = {
     "systemPrompt",
     "providerId",
     "modelId",
+    "avatar",
+    "parameters",
     "createdAt",
   ],
   conversation: [

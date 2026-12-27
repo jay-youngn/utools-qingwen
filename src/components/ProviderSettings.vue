@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import {
   Plus,
   Server,
@@ -44,6 +44,19 @@ function resetTest() {
   testing.value = false;
   testResult.value = null;
 }
+watch(
+  () => [
+    form.id,
+    form.baseUrl,
+    form.protocol,
+    form.tokenField,
+    form.models,
+    key.value,
+    clearKey.value,
+  ],
+  resetTest,
+  { deep: true, flush: "sync" },
+);
 const references = ref({ assistants: 0, conversations: 0 });
 const replacement = ref("");
 const referenceCount = computed(
