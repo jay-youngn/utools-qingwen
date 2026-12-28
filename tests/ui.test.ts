@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import ParameterPanel from "../src/components/ParameterPanel.vue";
 import ProviderSettings from "../src/components/ProviderSettings.vue";
-import AssistantEditor from "../src/components/AssistantEditor.vue";
+import AssistantManager from "../src/components/AssistantManager.vue";
 import MessageBubble from "../src/components/MessageBubble.vue";
 import ConfirmDialog from "../src/components/ConfirmDialog.vue";
 import App from "../src/App.vue";
@@ -14,6 +14,8 @@ import { createChatStore } from "../src/store";
 import { bridge, createPreviewBridge } from "../src/bridge";
 import type { GenerationEvent } from "../src/types";
 import { assistant, memoryBridge, provider } from "./helpers";
+
+beforeEach(() => localStorage.clear());
 
 describe("设置与消息界面", () => {
   it("自定义温度允许范围内任意小数，不受步长限制", async () => {
@@ -180,7 +182,7 @@ describe("设置与消息界面", () => {
   it("助手编辑明确提示快照语义", async () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
-    const wrapper = mount(AssistantEditor, { props: { store, assistant } });
+    const wrapper = mount(AssistantManager, { props: { store } });
     expect(wrapper.text()).toContain("仅对之后新建的聊天生效");
     await wrapper.get("textarea").setValue("你是一名编辑");
     await wrapper.get("form").trigger("submit");
@@ -222,7 +224,7 @@ describe("设置与消息界面", () => {
 describe("安全边界与完整配置流程", () => {
   it("空态只保留一行标题与助手头像，隐藏底部说明", () => {
     const wrapper = mount(App);
-    expect(wrapper.get(".assistant-avatar").text()).toBe("✨");
+    expect(wrapper.get(".assistant-trigger-avatar").text()).toBe("✨");
     expect(wrapper.get(".welcome-symbol .emoji").text()).toBe("✨");
     expect(wrapper.get(".welcome h2").text()).toBe("今天想聊点什么？");
     expect(wrapper.find(".suggestions").exists()).toBe(false);
@@ -402,7 +404,7 @@ describe("安全边界与完整配置流程", () => {
     );
     expect(store.state.providers).toHaveLength(1);
     providerModal.unmount();
-    const editor = mount(AssistantEditor, { props: { store, assistant } });
+    const editor = mount(AssistantManager, { props: { store } });
     await editor
       .findAll("button")
       .find((button) => button.text().includes("删除助手"))!
@@ -412,19 +414,23 @@ describe("安全边界与完整配置流程", () => {
     ).toBe("删除助手");
     await editor.get(".button.danger-solid").trigger("click");
     expect(store.state.assistants).toHaveLength(1);
+    expect(store.state.assistantId).toBe("assistant-2");
+    expect(editor.get<HTMLInputElement>("#assistant-name").element.value).toBe(
+      "备用助手",
+    );
     editor.unmount();
   });
   it("仅剩一个助手时删除按钮禁用", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
-    const wrapper = mount(AssistantEditor, { props: { store, assistant } });
+    const wrapper = mount(AssistantManager, { props: { store } });
     const button = wrapper
       .findAll("button")
       .find((item) => item.text().includes("删除助手"))!;
     expect(button.attributes("disabled")).toBeDefined();
     expect(button.attributes("title")).toContain("至少保留一个助手");
     expect(wrapper.find('[role="dialog"]').attributes("aria-label")).toBe(
-      "编辑助手",
+      "管理助手",
     );
     wrapper.unmount();
   });
@@ -497,19 +503,24 @@ describe("安全边界与完整配置流程", () => {
     });
     modal.unmount();
   });
-  it("从侧栏连续创建多个助手，编辑后再次新建不会覆盖原助手，重载保留全部助手", async () => {
+  it("从侧栏连续新建多个助手，保存后留在面板，重载保留全部助手，下拉可切换", async () => {
     const mock = memoryBridge();
     vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
     vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
     const wrapper = mount(App);
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "管理助手")!
+      .trigger("click");
+    expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
+      "管理助手",
+    );
     for (const name of ["翻译助手", "代码助手"]) {
       await wrapper
         .findAll("button")
-        .find((button) => button.text() === "创建助手")!
+        .find((button) => button.text() === "新建助手")!
         .trigger("click");
-      expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
-        "新建助手",
-      );
+      await nextTick();
       expect(
         wrapper.get<HTMLInputElement>(
           'input[placeholder="例如：写作搭档、代码助手"]',
@@ -519,17 +530,15 @@ describe("安全边界与完整配置流程", () => {
         .get('input[placeholder="例如：写作搭档、代码助手"]')
         .setValue(name);
       await wrapper.get("form").trigger("submit");
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
-      await wrapper.get('[aria-label="编辑当前助手"]').trigger("click");
-      await wrapper.get('[role="dialog"] textarea').setValue(`${name}的提示词`);
+      await nextTick();
+      await wrapper.get("form textarea").setValue(`${name}的提示词`);
       await wrapper.get("form").trigger("submit");
+      await nextTick();
+      expect(wrapper.get(".manager-item.selected").text()).toContain(name);
     }
-    expect(
-      wrapper
-        .get('[aria-label="选择助手"]')
-        .findAll("option")
-        .map((option) => option.text()),
-    ).toEqual([assistant.name, "翻译助手", "代码助手"]);
+    await wrapper.get('[role="dialog"] [aria-label="关闭"]').trigger("click");
+    await nextTick();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     const restored = createChatStore(mock.bridge);
     expect(new Set(restored.state.assistants.map((item) => item.id)).size).toBe(
       3,
@@ -539,7 +548,12 @@ describe("安全边界与完整配置流程", () => {
       "翻译助手的提示词",
       "代码助手的提示词",
     ]);
-    await wrapper.get('[aria-label="选择助手"]').setValue(assistant.id);
+    await wrapper.get(".assistant-trigger").trigger("click");
+    expect(
+      wrapper.findAll(".assistant-option-name").map((item) => item.text()),
+    ).toEqual([assistant.name, "翻译助手", "代码助手"]);
+    await wrapper.findAll(".assistant-option")[0]!.trigger("click");
+    await nextTick();
     expect(wrapper.get(".assistant-badge").text()).toBe(assistant.name);
     wrapper.unmount();
   });
@@ -950,8 +964,8 @@ describe("安全边界与完整配置流程", () => {
   it("助手编辑可设置默认参数并作为新聊天的初始参数", async () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
-    const wrapper = mount(AssistantEditor, {
-      props: { store, assistant },
+    const wrapper = mount(AssistantManager, {
+      props: { store },
     });
     expect(wrapper.text()).toContain("默认模型参数");
     expect(wrapper.text()).toContain("保留全部上下文");
@@ -1014,7 +1028,7 @@ describe("Emoji 头像", () => {
   it("助手名称与头像内联在单容器内，分隔线无交互语义", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
-    const wrapper = mount(AssistantEditor, { props: { store, assistant } });
+    const wrapper = mount(AssistantManager, { props: { store } });
     const field = wrapper.get(".avatar-name-field");
     expect(field.findAll(":scope > *").map((node) => node.classes())).toEqual([
       ["avatar-trigger"],
@@ -1032,8 +1046,8 @@ describe("Emoji 头像", () => {
     localStorage.clear();
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
-    const wrapper = mount(AssistantEditor, {
-      props: { store, assistant },
+    const wrapper = mount(AssistantManager, {
+      props: { store },
       attachTo: document.body,
     });
     expect(wrapper.get(".avatar-trigger .emoji").text()).toBe("✨");
@@ -1050,10 +1064,12 @@ describe("Emoji 头像", () => {
   });
   it("清除恢复默认，Esc 只关闭选择器并归还焦点", async () => {
     localStorage.clear();
-    const mock = memoryBridge();
+    const mock = memoryBridge({
+      assistants: [{ ...assistant, avatar: "🐱" }],
+    });
     const store = createChatStore(mock.bridge);
-    const wrapper = mount(AssistantEditor, {
-      props: { store, assistant: { ...assistant, avatar: "🐱" } },
+    const wrapper = mount(AssistantManager, {
+      props: { store },
       attachTo: document.body,
     });
     expect(wrapper.get(".avatar-trigger .emoji").text()).toBe("🐱");
@@ -1064,7 +1080,7 @@ describe("Emoji 头像", () => {
       .trigger("click");
     expect(wrapper.get(".avatar-trigger .emoji").text()).toBe("✨");
     expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
-      "编辑助手",
+      "管理助手",
     );
     await wrapper.get(".avatar-trigger").trigger("click");
     window.dispatchEvent(
@@ -1073,12 +1089,12 @@ describe("Emoji 头像", () => {
     await nextTick();
     expect(wrapper.find('[aria-label="选择头像"]').exists()).toBe(false);
     expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
-      "编辑助手",
+      "管理助手",
     );
     expect(document.activeElement).toBe(wrapper.get(".avatar-trigger").element);
     wrapper.unmount();
   });
-  it("空态头像跟随当前助手，侧栏头像点击进编辑助手", async () => {
+  it("空态头像跟随当前助手，自定义下拉切换并可从侧栏入口打开管理面板", async () => {
     const second = {
       ...assistant,
       id: "assistant-2",
@@ -1090,15 +1106,23 @@ describe("Emoji 头像", () => {
     vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
     const wrapper = mount(App, { attachTo: document.body });
     expect(wrapper.get(".welcome-symbol .emoji").text()).toBe("✨");
-    await wrapper.get(".assistant-select select").setValue("assistant-2");
+    await wrapper.get(".assistant-trigger").trigger("click");
+    expect(
+      wrapper.findAll(".assistant-option-name").map((item) => item.text()),
+    ).toEqual(["测试助手", "翻译助手"]);
+    await wrapper.findAll(".assistant-option")[1]!.trigger("click");
     await nextTick();
-    expect(wrapper.get(".assistant-avatar").text()).toBe("🚀");
+    expect(wrapper.get(".assistant-trigger-avatar").text()).toBe("🚀");
     expect(wrapper.get(".welcome-symbol .emoji").text()).toBe("🚀");
-    await wrapper.get(".assistant-avatar").trigger("click");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "管理助手")!
+      .trigger("click");
     await nextTick();
     expect(wrapper.get('[role="dialog"]').attributes("aria-label")).toBe(
-      "编辑助手",
+      "管理助手",
     );
+    expect(wrapper.get(".manager-item.selected").text()).toContain("翻译助手");
     wrapper.unmount();
   });
 });
@@ -1236,5 +1260,157 @@ describe("供应商连接测试失效", () => {
     expect(wrapper.get(".test-result.ok").text()).toContain("第三轮成功");
     expect(button().attributes("disabled")).toBeUndefined();
     wrapper.unmount();
+  });
+});
+
+describe("自定义助手下拉与管理面板", () => {
+  it("下拉支持键盘切换、模型副行与关闭行为，当前项不重复触发", async () => {
+    const second = {
+      ...assistant,
+      id: "assistant-2",
+      name: "翻译助手",
+      avatar: "🚀",
+      providerId: "",
+      modelId: "",
+    };
+    const mock = memoryBridge({ assistants: [assistant, second] });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const wrapper = mount(App, { attachTo: document.body });
+    const trigger = wrapper.get(".assistant-trigger");
+    expect(trigger.attributes("aria-expanded")).toBe("false");
+    await trigger.trigger("click");
+    expect(trigger.attributes("aria-expanded")).toBe("true");
+    const options = wrapper.findAll('[role="option"]');
+    expect(options[0]!.attributes("aria-selected")).toBe("true");
+    expect(options[0]!.find(".assistant-option-summary").text()).toBe(
+      "测试模型",
+    );
+    expect(options[1]!.find(".assistant-option-summary").exists()).toBe(false);
+    expect(trigger.attributes("aria-activedescendant")).toBe(
+      "assistant-option-0",
+    );
+    await trigger.trigger("keydown", { key: "ArrowDown" });
+    expect(trigger.attributes("aria-activedescendant")).toBe(
+      "assistant-option-1",
+    );
+    await trigger.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    expect(wrapper.get(".assistant-badge").text()).toBe("翻译助手");
+    expect(trigger.attributes("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger.element);
+    await trigger.trigger("click");
+    await wrapper.findAll(".assistant-option")[1]!.trigger("click");
+    await nextTick();
+    expect(wrapper.get(".assistant-badge").text()).toBe("翻译助手");
+    await trigger.trigger("click");
+    await trigger.trigger("keydown", { key: "Escape" });
+    await nextTick();
+    expect(trigger.attributes("aria-expanded")).toBe("false");
+    await trigger.trigger("click");
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await nextTick();
+    expect(trigger.attributes("aria-expanded")).toBe("false");
+    wrapper.unmount();
+  });
+  it("管理面板切换与关闭前确认未保存修改，取消保留、确认丢弃", async () => {
+    const second = { ...assistant, id: "assistant-2", name: "翻译助手" };
+    const mock = memoryBridge({ assistants: [assistant, second] });
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(AssistantManager, {
+      props: { store },
+      attachTo: document.body,
+    });
+    await wrapper.get("#assistant-name").setValue("改过的名字");
+    await wrapper.findAll(".manager-item")[1]!.trigger("click");
+    let dialog = wrapper.findAll('[role="dialog"]').at(-1)!;
+    expect(dialog.attributes("aria-label")).toBe("放弃未保存的修改？");
+    await dialog.get("[data-confirm-cancel]").trigger("click");
+    expect(wrapper.get<HTMLInputElement>("#assistant-name").element.value).toBe(
+      "改过的名字",
+    );
+    await wrapper.findAll(".manager-item")[1]!.trigger("click");
+    dialog = wrapper.findAll('[role="dialog"]').at(-1)!;
+    await dialog.get(".button.danger-solid").trigger("click");
+    await nextTick();
+    expect(wrapper.get<HTMLInputElement>("#assistant-name").element.value).toBe(
+      "翻译助手",
+    );
+    expect(wrapper.emitted("close")).toBeUndefined();
+    await wrapper.get("#assistant-name").setValue("又改了");
+    await wrapper.get('[role="dialog"] [aria-label="关闭"]').trigger("click");
+    dialog = wrapper.findAll('[role="dialog"]').at(-1)!;
+    expect(dialog.attributes("aria-label")).toBe("放弃未保存的修改？");
+    await dialog.get(".button.danger-solid").trigger("click");
+    await nextTick();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    wrapper.unmount();
+  });
+  it("新建助手可取消回到原助手，保存后成为当前并加入列表", async () => {
+    const mock = memoryBridge({
+      assistants: [
+        assistant,
+        { ...assistant, id: "assistant-2", name: "翻译助手" },
+      ],
+    });
+    const store = createChatStore(mock.bridge);
+    store.selectAssistant("assistant-2");
+    const wrapper = mount(AssistantManager, {
+      props: { store },
+      attachTo: document.body,
+    });
+    expect(wrapper.get(".manager-item.selected").text()).toContain("翻译助手");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "新建助手")!
+      .trigger("click");
+    expect(wrapper.get<HTMLInputElement>("#assistant-name").element.value).toBe(
+      "",
+    );
+    expect(wrapper.find(".manager-item.selected").exists()).toBe(false);
+    await wrapper.get("#assistant-name").setValue("临时助手");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "取消")!
+      .trigger("click");
+    await nextTick();
+    expect(wrapper.get<HTMLInputElement>("#assistant-name").element.value).toBe(
+      "翻译助手",
+    );
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "新建助手")!
+      .trigger("click");
+    await wrapper.get("#assistant-name").setValue("代码助手");
+    await wrapper.get("form").trigger("submit");
+    await nextTick();
+    expect(store.state.assistants.map((item) => item.name)).toEqual([
+      "测试助手",
+      "翻译助手",
+      "代码助手",
+    ]);
+    expect(store.state.assistantId).toBe(store.state.assistants[2]!.id);
+    expect(wrapper.get(".manager-item.selected").text()).toContain("代码助手");
+    wrapper.unmount();
+  });
+  it("重新打开插件恢复上次切换的助手", async () => {
+    const second = {
+      ...assistant,
+      id: "assistant-2",
+      name: "翻译助手",
+      avatar: "🚀",
+    };
+    const mock = memoryBridge({ assistants: [assistant, second] });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const first = mount(App);
+    await first.get(".assistant-trigger").trigger("click");
+    await first.findAll(".assistant-option")[1]!.trigger("click");
+    await nextTick();
+    first.unmount();
+    const reopened = mount(App);
+    expect(reopened.get(".assistant-trigger-name").text()).toBe("翻译助手");
+    expect(reopened.get(".assistant-trigger-avatar").text()).toBe("🚀");
+    reopened.unmount();
   });
 });

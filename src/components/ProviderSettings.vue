@@ -179,7 +179,7 @@ function removeConfirmed() {
   <ModalShell
     title="模型供应商"
     subtitle="连接你常用的模型，让每个助手各有所长。"
-    wide
+    size="wide"
     @close="emit('close')"
   >
     <div class="provider-layout">

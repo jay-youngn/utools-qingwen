@@ -51,7 +51,13 @@
   --shadow-md: 0 4px 16px rgba(16, 24, 20, 0.08);
   --shadow-menu: 0 8px 24px rgba(16, 24, 20, 0.12);
   --shadow-pop: 0 5px 20px rgba(16, 24, 20, 0.16);
+  --shadow-float:
+    0 4px 10px rgba(16, 24, 20, 0.14), 0 16px 32px -6px rgba(16, 24, 20, 0.08);
   --shadow-lg: 0 16px 40px rgba(16, 24, 20, 0.14);
+
+  /* 列表选项 */
+  --option-selected: #dcede4;
+  --option-hover: #f1f4f1;
 
   /* 代码块（亮暗主题都使用深色代码底） */
   --code-bg: #1e2420;
@@ -133,7 +139,12 @@
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.32);
   --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.42);
   --shadow-pop: 0 5px 20px rgba(0, 0, 0, 0.45);
+  --shadow-float:
+    0 4px 10px rgba(0, 0, 0, 0.5), 0 16px 32px -6px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+
+  --option-selected: #1e3a2d;
+  --option-hover: #232a26;
 
   --code-bg: #101412;
   --code-header: #1a201c;

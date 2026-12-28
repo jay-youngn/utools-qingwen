@@ -1,4 +1,5 @@
 import { reactive } from "vue";
+import { readLastAssistantId, writeLastAssistantId } from "./preferences";
 import {
   assistantParameters,
   contextMessages,
@@ -152,8 +153,14 @@ export function createChatStore(bridge: Bridge) {
         (m) => activeIds.has(m.conversationId) || pendingIds.has(m.id),
       ).sort((a, b) => a.createdAt - b.createdAt);
       invalidateMessages();
-      if (!state.assistants.some((item) => item.id === state.assistantId))
-        state.assistantId = state.assistants[0]?.id || "";
+      if (!state.assistants.some((item) => item.id === state.assistantId)) {
+        const saved = readLastAssistantId();
+        const restored = state.assistants.some((item) => item.id === saved)
+          ? saved
+          : state.assistants[0]?.id || "";
+        state.assistantId = restored;
+        if (restored) writeLastAssistantId(restored);
+      }
       if (
         !state.conversations.some(
           (item) =>
@@ -203,7 +210,9 @@ export function createChatStore(bridge: Bridge) {
     return state.conversations.find((item) => item.id === state.conversationId);
   }
   function selectAssistant(id: string) {
+    if (!state.assistants.some((item) => item.id === id)) return;
     state.assistantId = id;
+    writeLastAssistantId(id);
     const latest = [...state.conversations]
       .filter((item) => item.assistantId === id)
       .sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -402,7 +411,9 @@ export function createChatStore(bridge: Bridge) {
     if (state.conversationId === id) state.conversationId = "";
   }
   function removeAssistant(id: string) {
-    if (state.assistants.length === 1) throw new Error("请至少保留一个助手");
+    if (!state.assistants.some((item) => item.id === id))
+      throw new Error("助手不存在或已被删除");
+    if (state.assistants.length <= 1) throw new Error("请至少保留一个助手");
     for (const chat of state.conversations.filter(
       (item) => item.assistantId === id,
     ))

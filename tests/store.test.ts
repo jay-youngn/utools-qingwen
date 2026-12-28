@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "../src/store";
 import { defaultParameters } from "../src/domain";
 import { assistant, memoryBridge, provider } from "./helpers";
+
+beforeEach(() => localStorage.clear());
 
 describe("聊天状态与持久化", () => {
   it("连续快速回复在重载后仍按提问、回复的顺序排列", () => {
@@ -425,6 +427,46 @@ describe("聊天状态与持久化", () => {
     expect(store.state.assistants).toHaveLength(1);
     expect(mock.data.messages).toHaveLength(0);
     expect(mock.data.conversations).toHaveLength(0);
+  });
+  it("重开插件恢复最后切换的助手及其最近聊天，失效记录回落首个并写回", () => {
+    const second = { ...assistant, id: "assistant-2", name: "第二助手" };
+    const mock = memoryBridge({ assistants: [assistant, second] });
+    const store = createChatStore(mock.bridge);
+    store.selectAssistant(second.id);
+    const chat = store.newConversation();
+    expect(localStorage.getItem("qingwen:last-assistant")).toBe(second.id);
+    const reopened = createChatStore(mock.bridge);
+    expect(reopened.state.assistantId).toBe(second.id);
+    expect(reopened.state.conversationId).toBe("");
+    expect(reopened.state.conversations[0]!.assistantId).toBe(second.id);
+    localStorage.setItem("qingwen:last-assistant", "deleted-assistant");
+    const fallback = createChatStore(mock.bridge);
+    expect(fallback.state.assistantId).toBe(assistant.id);
+    expect(localStorage.getItem("qingwen:last-assistant")).toBe(assistant.id);
+  });
+  it("删除当前助手后切到剩余助手并更新偏好记录", () => {
+    const second = { ...assistant, id: "assistant-2", name: "第二助手" };
+    const mock = memoryBridge({ assistants: [assistant, second] });
+    const store = createChatStore(mock.bridge);
+    store.selectAssistant(second.id);
+    store.removeAssistant(second.id);
+    expect(store.state.assistantId).toBe(assistant.id);
+    expect(localStorage.getItem("qingwen:last-assistant")).toBe(assistant.id);
+  });
+  it("仅剩一个助手时拒绝删除，传入不存在的助手也不会误报数量限制", () => {
+    const single = memoryBridge();
+    const singleStore = createChatStore(single.bridge);
+    expect(() => singleStore.removeAssistant(assistant.id)).toThrow(
+      "请至少保留一个助手",
+    );
+    expect(singleStore.state.assistants).toHaveLength(1);
+    expect(() => singleStore.removeAssistant("missing")).toThrow("助手不存在");
+    const mock = memoryBridge({
+      assistants: [assistant, { ...assistant, id: "assistant-2" }],
+    });
+    const store = createChatStore(mock.bridge);
+    expect(() => store.removeAssistant("missing")).toThrow("助手不存在");
+    expect(store.state.assistants).toHaveLength(2);
   });
   it("已完成的最后一条回复可重新生成，并覆盖旧内容", () => {
     const mock = memoryBridge();

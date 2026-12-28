@@ -13,11 +13,11 @@ import {
   Plus,
   MessageSquare,
   SlidersHorizontal,
-  Settings2,
   Sparkles,
   ChevronDown,
   Pencil,
   Trash2,
+  List,
   PanelLeftClose,
   Menu,
   FileText,
@@ -38,11 +38,12 @@ import {
   modelValue,
   parseModelValue,
 } from "./domain";
-import type { Assistant, ConversationOverrides, Parameters } from "./types";
+import type { ConversationOverrides, Parameters } from "./types";
 import ModalShell from "./components/ModalShell.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import ProviderSettings from "./components/ProviderSettings.vue";
-import AssistantEditor from "./components/AssistantEditor.vue";
+import AssistantSelector from "./components/AssistantSelector.vue";
+import AssistantManager from "./components/AssistantManager.vue";
 import ParameterPanel from "./components/ParameterPanel.vue";
 import MessageBubble from "./components/MessageBubble.vue";
 
@@ -127,9 +128,9 @@ const effectiveParameters = computed<Parameters>(
 );
 const running = computed(() => state.active[state.conversationId]);
 const modal = ref<
-  "providers" | "assistant" | "parameters" | "prompt" | "rename" | ""
+  "providers" | "assistants" | "parameters" | "prompt" | "rename" | ""
 >("");
-const editingAssistant = ref<Assistant>();
+const managerInitialId = ref("");
 const rename = ref("");
 type MenuState = { kind: "conversation"; id: string } | { kind: "header" };
 const menu = ref<MenuState | null>(null);
@@ -233,9 +234,13 @@ function newChat() {
     nextTick(() => input.value?.focus());
   });
 }
-function editAssistant(assistant?: Assistant) {
-  editingAssistant.value = assistant;
-  modal.value = "assistant";
+function switchAssistant(id: string) {
+  if (id === state.assistantId) return;
+  act(() => store.selectAssistant(id));
+}
+function openManager(id = state.assistantId) {
+  managerInitialId.value = id;
+  modal.value = "assistants";
 }
 function selectChat(id: string) {
   act(() => store.selectConversation(id));
@@ -533,47 +538,12 @@ onBeforeUnmount(() => {
           <PanelLeftClose :size="17" />
         </button>
       </div>
-      <div class="assistant-selector">
-        <div class="assistant-select">
-          <button
-            type="button"
-            class="assistant-avatar emoji"
-            :aria-label="`编辑助手：${selectedAssistant?.name || ''}`"
-            title="编辑助手"
-            @click="editAssistant(selectedAssistant)"
-          >
-            {{ assistantAvatar(selectedAssistant) }}
-          </button>
-          <select
-            aria-label="选择助手"
-            :value="state.assistantId"
-            @change="
-              act(() =>
-                store.selectAssistant(
-                  ($event.target as HTMLSelectElement).value,
-                ),
-              )
-            "
-          >
-            <option
-              v-for="assistant in state.assistants"
-              :key="assistant.id"
-              :value="assistant.id"
-            >
-              {{ assistant.name }}
-            </option>
-          </select>
-          <ChevronDown :size="12" />
-        </div>
-        <button
-          class="icon-button assistant-edit"
-          aria-label="编辑当前助手"
-          title="编辑助手"
-          @click="editAssistant(selectedAssistant)"
-        >
-          <Settings2 :size="15" />
-        </button>
-      </div>
+      <AssistantSelector
+        :assistants="state.assistants"
+        :selected-id="state.assistantId"
+        :providers="state.providers"
+        @select="switchAssistant"
+      />
       <button class="new-chat" :disabled="state.fatalError" @click="newChat">
         <Plus :size="15" />新建聊天
       </button>
@@ -643,8 +613,8 @@ onBeforeUnmount(() => {
         </div>
       </nav>
       <div class="sidebar-bottom">
-        <button class="sidebar-action" @click="editAssistant()">
-          <Plus :size="15" />创建助手</button
+        <button class="sidebar-action" @click="openManager()">
+          <List :size="15" />管理助手</button
         ><button class="sidebar-action" @click="modal = 'providers'">
           <Server :size="15" />模型供应商<span
             v-if="state.providers.length"
@@ -894,10 +864,10 @@ onBeforeUnmount(() => {
       :preview="bridge.mode === 'preview'"
       @close="modal = ''"
     />
-    <AssistantEditor
-      v-if="modal === 'assistant'"
+    <AssistantManager
+      v-if="modal === 'assistants'"
       :store="store"
-      :assistant="editingAssistant"
+      :initial-id="managerInitialId"
       @close="modal = ''"
     />
     <ParameterPanel

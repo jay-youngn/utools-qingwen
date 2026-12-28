@@ -4,7 +4,7 @@ import { X } from "lucide-vue-next";
 const props = defineProps<{
   title: string;
   subtitle?: string;
-  wide?: boolean;
+  size?: "default" | "wide" | "manager";
   initialFocus?: string;
 }>();
 const emit = defineEmits<{ close: [] }>();
@@ -62,7 +62,7 @@ onBeforeUnmount(() => previousFocus?.focus());
     <section
       ref="panel"
       class="modal"
-      :class="{ wide }"
+      :class="size && size !== 'default' ? size : undefined"
       role="dialog"
       aria-modal="true"
       :aria-label="title"
