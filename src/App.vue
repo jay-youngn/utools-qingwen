@@ -488,10 +488,34 @@ function onMenuPointerDown(event: Event) {
   closeMenu();
 }
 function onMenuKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && menu.value) {
+  if (!menu.value) return;
+  if (event.key === "Escape") {
     event.preventDefault();
     closeMenu(true);
+    return;
   }
+  if (event.key === "Tab") {
+    closeMenu();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const items = [
+    ...(menuEl.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') || []),
+  ];
+  if (!items.length) return;
+  event.preventDefault();
+  const current = items.indexOf(document.activeElement as HTMLElement);
+  let next = current;
+  if (event.key === "ArrowDown")
+    next = current < 0 ? 0 : (current + 1) % items.length;
+  else if (event.key === "ArrowUp")
+    next =
+      current < 0
+        ? items.length - 1
+        : (current - 1 + items.length) % items.length;
+  else if (event.key === "Home") next = 0;
+  else next = items.length - 1;
+  items[next]?.focus();
 }
 function onMenuDismiss() {
   closeMenu();
@@ -597,6 +621,7 @@ onBeforeUnmount(() => {
             class="conversation-menu-button"
             :aria-label="`打开聊天操作：${conversation.title}`"
             aria-haspopup="menu"
+            aria-controls="chat-menu"
             :aria-expanded="conversationMenuId === conversation.id"
             title="聊天操作"
             @click.stop="toggleConversationMenu($event, conversation.id)"
@@ -644,6 +669,7 @@ onBeforeUnmount(() => {
             aria-label="聊天操作"
             title="聊天操作"
             aria-haspopup="menu"
+            aria-controls="chat-menu"
             :aria-expanded="headerMenuOpen"
             @click.stop="toggleHeaderMenu"
           >
@@ -811,8 +837,10 @@ onBeforeUnmount(() => {
     <div
       v-if="menu && menuAnchor"
       ref="menuEl"
+      id="chat-menu"
       class="conversation-menu"
       role="menu"
+      aria-label="聊天操作"
       :style="{ top: `${menuAnchor.top}px`, left: `${menuAnchor.left}px` }"
     >
       <template v-if="menu.kind === 'conversation'">

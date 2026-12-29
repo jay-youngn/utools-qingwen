@@ -52,11 +52,32 @@ function onPointerDown(event: Event) {
   emit("close");
 }
 function onKeydown(event: KeyboardEvent) {
-  if (event.key !== "Escape") return;
-  // Stop the modal's own Escape handler from closing the whole editor.
+  if (event.key === "Escape") {
+    // Stop the modal's own Escape handler from closing the whole editor.
+    event.preventDefault();
+    event.stopPropagation();
+    emit("close");
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const items = [
+    ...(pickerEl.value?.querySelectorAll<HTMLElement>(
+      "button:not([disabled]), input:not([disabled])",
+    ) || []),
+  ];
+  if (!items.length) return;
+  // Keep the focus inside the picker so it behaves as the modal it declares.
   event.preventDefault();
   event.stopPropagation();
-  emit("close");
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  const next = event.shiftKey
+    ? index <= 0
+      ? items.length - 1
+      : index - 1
+    : index < 0
+      ? 0
+      : (index + 1) % items.length;
+  items[next]?.focus();
 }
 function onScroll(event: Event) {
   if (pickerEl.value?.contains(event.target as Node)) return;
@@ -94,6 +115,7 @@ onBeforeUnmount(() => {
     class="avatar-picker"
     :style="position"
     role="dialog"
+    aria-modal="true"
     aria-label="选择头像"
   >
     <div class="avatar-picker-head">
@@ -108,15 +130,14 @@ onBeforeUnmount(() => {
         <X :size="14" />
       </button>
     </div>
-    <div class="avatar-tabs" role="tablist" aria-label="表情分类">
+    <div class="avatar-tabs" role="group" aria-label="表情分类">
       <button
         v-for="item in EMOJI_CATEGORIES"
         :key="item.id"
         type="button"
-        role="tab"
         class="avatar-tab"
         :class="{ active: item.id === categoryId }"
-        :aria-selected="item.id === categoryId"
+        :aria-pressed="item.id === categoryId"
         :aria-label="item.label"
         :title="item.label"
         @click="

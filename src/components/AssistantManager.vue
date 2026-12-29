@@ -197,15 +197,16 @@ function selectModel(event: Event) {
   >
     <div class="assistant-manager">
       <aside class="manager-side">
-        <div class="manager-list" role="listbox" aria-label="助手列表">
+        <div class="manager-list" role="group" aria-label="助手列表">
           <button
             v-for="item in store.state.assistants"
             :key="item.id"
             type="button"
-            role="option"
             class="manager-item"
             :class="{ selected: !isNew && item.id === selectedId }"
-            :aria-selected="!isNew && item.id === selectedId"
+            :aria-current="
+              !isNew && item.id === selectedId ? 'true' : undefined
+            "
             @click="selectItem(item.id)"
           >
             <span class="emoji">{{ assistantAvatar(item) }}</span>

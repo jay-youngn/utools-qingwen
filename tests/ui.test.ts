@@ -261,15 +261,32 @@ describe("安全边界与完整配置流程", () => {
     expect(conversationId).toContain("active");
     wrapper.unmount();
   });
-  it("聊天菜单在根层渲染，点击外侧或 Esc 关闭并把焦点还给触发按钮", async () => {
+  it("聊天菜单在根层渲染，方向键切换菜单项，点击外侧、Tab 或 Esc 关闭并把焦点还给触发按钮", async () => {
     const wrapper = mount(App, { attachTo: document.body });
     await wrapper.get(".new-chat").trigger("click");
     const menuButton = wrapper.get(".conversation-menu-button");
     await menuButton.trigger("click");
     expect(wrapper.find(".app-shell > .conversation-menu").exists()).toBe(true);
-    expect(document.activeElement).toBe(
-      wrapper.get('[role="menuitem"]').element,
+    expect(menuButton.attributes("aria-haspopup")).toBe("menu");
+    expect(menuButton.attributes("aria-controls")).toBe("chat-menu");
+    expect(wrapper.get('[role="menu"]').attributes("id")).toBe("chat-menu");
+    expect(wrapper.get('[role="menu"]').attributes("aria-label")).toBe(
+      "聊天操作",
     );
+    const menuItems = wrapper.findAll('[role="menuitem"]');
+    expect(document.activeElement).toBe(menuItems[0]!.element);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(menuItems[1]!.element);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(menuItems[0]!.element);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+    expect(document.activeElement).toBe(menuItems[2]!.element);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
+    expect(document.activeElement).toBe(menuItems[0]!.element);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    await nextTick();
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
+    await menuButton.trigger("click");
     document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await nextTick();
     expect(wrapper.find('[role="menu"]').exists()).toBe(false);
@@ -1278,9 +1295,14 @@ describe("自定义助手下拉与管理面板", () => {
     vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
     const wrapper = mount(App, { attachTo: document.body });
     const trigger = wrapper.get(".assistant-trigger");
+    expect(trigger.attributes("role")).toBe("combobox");
+    expect(trigger.attributes("aria-controls")).toBe("assistant-listbox");
     expect(trigger.attributes("aria-expanded")).toBe("false");
     await trigger.trigger("click");
     expect(trigger.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.get('[role="listbox"]').attributes("id")).toBe(
+      "assistant-listbox",
+    );
     const options = wrapper.findAll('[role="option"]');
     expect(options[0]!.attributes("aria-selected")).toBe("true");
     expect(options[0]!.find(".assistant-option-summary").text()).toBe(
@@ -1321,6 +1343,11 @@ describe("自定义助手下拉与管理面板", () => {
       props: { store },
       attachTo: document.body,
     });
+    expect(wrapper.get(".manager-list").attributes("role")).toBe("group");
+    const managerItems = wrapper.findAll(".manager-item");
+    expect(managerItems[0]!.attributes("role")).toBeUndefined();
+    expect(managerItems[0]!.attributes("aria-current")).toBe("true");
+    expect(managerItems[1]!.attributes("aria-current")).toBeUndefined();
     await wrapper.get("#assistant-name").setValue("改过的名字");
     await wrapper.findAll(".manager-item")[1]!.trigger("click");
     let dialog = wrapper.findAll('[role="dialog"]').at(-1)!;
@@ -1412,5 +1439,39 @@ describe("自定义助手下拉与管理面板", () => {
     expect(reopened.get(".assistant-trigger-name").text()).toBe("翻译助手");
     expect(reopened.get(".assistant-trigger-avatar").text()).toBe("🚀");
     reopened.unmount();
+  });
+  it("头像选择器声明为模态对话框，分类用切换按钮，Tab 焦点留在内部", async () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const wrapper = mount(AssistantManager, {
+      props: { store },
+      attachTo: document.body,
+    });
+    await wrapper.get(".avatar-trigger").trigger("click");
+    await nextTick();
+    const picker = wrapper.get('[aria-label="选择头像"]');
+    expect(picker.attributes("role")).toBe("dialog");
+    expect(picker.attributes("aria-modal")).toBe("true");
+    expect(picker.get(".avatar-tabs").attributes("role")).toBe("group");
+    const tabs = picker.findAll(".avatar-tab");
+    expect(tabs[0]!.attributes("role")).toBeUndefined();
+    expect(tabs[0]!.attributes("aria-pressed")).toBe("true");
+    expect(tabs[1]!.attributes("aria-pressed")).toBe("false");
+    const focusables = [
+      ...picker.element.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), input:not([disabled])",
+      ),
+    ];
+    const first = focusables[0]!;
+    const last = focusables.at(-1)!;
+    last.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", shiftKey: true }),
+    );
+    expect(document.activeElement).toBe(last);
+    wrapper.unmount();
   });
 });

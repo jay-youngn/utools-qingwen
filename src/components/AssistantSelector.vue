@@ -190,6 +190,8 @@ onBeforeUnmount(() => {
       ref="triggerEl"
       type="button"
       class="assistant-trigger"
+      role="combobox"
+      aria-controls="assistant-listbox"
       :aria-label="`切换助手，当前 ${current?.name || ''}`"
       aria-haspopup="listbox"
       :aria-expanded="open"
@@ -208,6 +210,7 @@ onBeforeUnmount(() => {
     <div
       v-if="open"
       ref="popEl"
+      id="assistant-listbox"
       class="assistant-pop"
       role="listbox"
       aria-label="选择助手"
