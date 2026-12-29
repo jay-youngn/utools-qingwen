@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type {
   Assistant,
   Bridge,
+  EnterIntent,
   GenerationEvent,
   GenerationRequest,
   Message,
@@ -42,6 +43,7 @@ export function memoryBridge(seed: Partial<Snapshot> = {}) {
     string,
     { input: GenerationRequest; emit: (event: GenerationEvent) => void }
   >();
+  const enterListeners = new Set<(intent: EnterIntent) => void>();
   const lists = {
     assistant: data.assistants,
     conversation: data.conversations,
@@ -128,7 +130,12 @@ export function memoryBridge(seed: Partial<Snapshot> = {}) {
     }),
     copyText: vi.fn(),
     openExternal: vi.fn(),
-    onEnter: vi.fn(() => () => {}),
+    onEnter: vi.fn((callback) => {
+      enterListeners.add(callback);
+      return () => {
+        enterListeners.delete(callback);
+      };
+    }),
     onDataChange: vi.fn(() => () => {}),
   };
   return {
@@ -136,6 +143,8 @@ export function memoryBridge(seed: Partial<Snapshot> = {}) {
     data,
     secrets,
     requests,
+    enter: (intent: EnterIntent) =>
+      enterListeners.forEach((callback) => callback(intent)),
     latest: () => [...requests.values()].at(-1)!,
   };
 }

@@ -9,7 +9,10 @@ import {
   watch,
 } from "vue";
 import {
+  ArrowDown,
   ArrowUp,
+  Pin,
+  PinOff,
   Plus,
   MessageSquare,
   SlidersHorizontal,
@@ -39,7 +42,12 @@ import {
   modelValue,
   parseModelValue,
 } from "./domain";
-import type { ConversationOverrides, Parameters } from "./types";
+import type {
+  Conversation,
+  ConversationOverrides,
+  Message,
+  Parameters,
+} from "./types";
 import ModalShell from "./components/ModalShell.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import ProviderSettings from "./components/ProviderSettings.vue";
@@ -70,10 +78,18 @@ const chatMatches = computed(() =>
     ? store.searchConversations(state.assistantId, appliedQuery.value)
     : null,
 );
+function pinTime({ pinnedAt }: Conversation) {
+  return pinnedAt && Number.isFinite(pinnedAt) && pinnedAt > 0 ? pinnedAt : 0;
+}
 const chats = computed(() => {
   const list = state.conversations
     .filter((item) => item.assistantId === state.assistantId)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort(
+      (a, b) =>
+        pinTime(b) - pinTime(a) ||
+        b.updatedAt - a.updatedAt ||
+        a.id.localeCompare(b.id),
+    );
   const matches = chatMatches.value;
   return matches ? list.filter((item) => matches.ids.has(item.id)) : list;
 });
@@ -142,6 +158,16 @@ const conversationMenuId = computed(() =>
   menu.value?.kind === "conversation" ? menu.value.id : "",
 );
 const headerMenuOpen = computed(() => menu.value?.kind === "header");
+const menuChat = computed(() =>
+  headerMenuOpen.value
+    ? chat.value
+    : state.conversations.find((item) => item.id === conversationMenuId.value),
+);
+function togglePin() {
+  const target = menuChat.value;
+  closeMenu(true);
+  if (target) act(() => store.setPinned(target.id, !pinTime(target)));
+}
 const confirmState = ref<{
   title: string;
   message: string;
@@ -173,6 +199,7 @@ const allSelected = computed(
 const sidebarOpen = ref(false);
 const input = ref<HTMLTextAreaElement>();
 const scrollArea = ref<HTMLElement>();
+const messageList = ref<HTMLElement>();
 const followScroll = ref(true);
 const toast = ref("");
 let toastTimer: ReturnType<typeof setTimeout>;
@@ -224,8 +251,9 @@ watch(draftOwners, (owners) => {
   for (const key of Object.keys(drafts))
     if (!owners.has(key)) delete drafts[key];
 });
+const assistantDraftKey = computed(() => `assistant-${state.assistantId}`);
 const draftKey = computed(
-  () => state.conversationId || `assistant-${state.assistantId}`,
+  () => state.conversationId || assistantDraftKey.value,
 );
 const draft = computed({
   get: () => drafts[draftKey.value] || "",
@@ -246,19 +274,42 @@ function act(action: () => void) {
     store.report(error);
   }
 }
-function takePending() {
-  const entry = pending[state.assistantId];
-  if (!entry) return undefined;
-  delete pending[state.assistantId];
-  return { ...entry, parameters: entry.parameters && { ...entry.parameters } };
+function showComposer() {
+  closeMenu();
+  exitSelect();
+  searchQuery.value = "";
+  sidebarOpen.value = false;
+  nextTick(() => input.value?.focus());
 }
-function newChat() {
+function openAssistantDraft() {
   act(() => {
-    store.newConversation(takePending());
-    sidebarOpen.value = false;
-    nextTick(() => input.value?.focus());
+    store.selectAssistantDraft();
+    showComposer();
   });
 }
+let pendingNewChat = false;
+function requestNewChat() {
+  if (modal.value || confirmState.value) {
+    pendingNewChat = true;
+    return;
+  }
+  pendingNewChat = false;
+  act(() => {
+    if (!store.canReuseCurrentConversation() || draft.value) {
+      const usePending = !chat.value && !drafts[assistantDraftKey.value];
+      store.newConversation(usePending ? pendingEntry.value : undefined);
+      if (usePending) delete pending[state.assistantId];
+    }
+    showComposer();
+  });
+}
+watch(
+  [modal, confirmState],
+  () => {
+    if (pendingNewChat && !modal.value && !confirmState.value) requestNewChat();
+  },
+  { flush: "post" },
+);
 function switchAssistant(id: string) {
   if (id === state.assistantId) return;
   act(() => store.selectAssistant(id));
@@ -365,11 +416,16 @@ function undoDelete() {
 }
 async function loadOlder() {
   const el = scrollArea.value;
+  const id = state.conversationId;
+  followScroll.value = false;
   const previousHeight = el?.scrollHeight ?? 0;
   const previousTop = el?.scrollTop ?? 0;
   visibleCount.value += MESSAGE_PAGE_SIZE;
   await nextTick();
-  if (el) el.scrollTop = previousTop + (el.scrollHeight - previousHeight);
+  if (el && id === state.conversationId) {
+    el.scrollTop = previousTop + (el.scrollHeight - previousHeight);
+    onScroll();
+  }
 }
 function setModel(event: Event) {
   const [newProvider, newModel] = parseModelValue(
@@ -404,38 +460,83 @@ function saveParameters(parameters: Parameters) {
 function send() {
   const key = draftKey.value;
   act(() => {
-    const overrides = chat.value ? undefined : takePending();
+    const creating = !chat.value;
     try {
-      store.send(draft.value, undefined, overrides);
+      store.send(
+        draft.value,
+        undefined,
+        creating ? pendingEntry.value : undefined,
+      );
     } catch (error) {
-      // Validation failed before anything was created: keep pending choices.
-      if (overrides && !chat.value) {
-        pending[state.assistantId] = overrides;
+      // The first message can fail after the conversation itself was saved.
+      if (creating && chat.value) {
+        drafts[draftKey.value] = drafts[key] || "";
+        delete drafts[key];
+        delete pending[state.assistantId];
       }
       throw error;
     }
+    if (creating) delete pending[state.assistantId];
     drafts[key] = "";
     followScroll.value = true;
     nextTick(() => input.value?.focus());
   });
 }
+function refillQuestion(message: Message) {
+  const key = draftKey.value;
+  const previous = draft.value;
+  const apply = () => {
+    if (
+      key !== draftKey.value ||
+      draft.value !== previous ||
+      !messages.value.some(
+        (item) => item.id === message.id && item.role === "user",
+      )
+    ) {
+      throw new Error("聊天或草稿已变化，请重新选择提问");
+    }
+    draft.value = message.content;
+    nextTick(() => {
+      const el = input.value;
+      if (!el || draftKey.value !== key) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+  if (previous && previous !== message.content) {
+    askConfirm({
+      title: "替换当前草稿？",
+      message: "当前未发送的内容将被这条提问替换。",
+      confirmLabel: "替换草稿",
+      run: apply,
+    });
+  } else act(apply);
+}
 function keydown(event: KeyboardEvent) {
+  if (
+    event.key === "ArrowUp" &&
+    !event.isComposing &&
+    event.keyCode !== 229 &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    !draft.value
+  ) {
+    const history = messages.value;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const message = history[i]!;
+      if (message.role !== "user") continue;
+      event.preventDefault();
+      refillQuestion(message);
+      break;
+    }
+    return;
+  }
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     if (draft.value.trim() && !running.value) send();
   }
-}
-function removeChat() {
-  const current = chat.value;
-  if (!current) return;
-  askConfirm({
-    title: "删除聊天",
-    message: `删除聊天“${current.title}”及所有消息？此操作无法撤销。`,
-    run: () => {
-      store.removeConversation(current.id);
-      delete drafts[current.id];
-    },
-  });
 }
 const renameTargetId = ref("");
 const promptTargetId = ref("");
@@ -470,9 +571,10 @@ const promptConversation = computed(() =>
     (item) => item.id === (promptTargetId.value || state.conversationId),
   ),
 );
-async function copy(text: string) {
+async function copy(text: string, onSuccess?: () => void) {
   try {
     await bridge.copyText(text);
+    onSuccess?.();
     toast.value = "已复制到剪贴板";
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -487,6 +589,28 @@ function onScroll() {
   if (el)
     followScroll.value = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
 }
+function scrollToLatest() {
+  followScroll.value = true;
+  const el = scrollArea.value;
+  if (el) el.scrollTop = el.scrollHeight;
+}
+// Streamed Markdown can change height after the message watcher has flushed.
+watch(
+  [scrollArea, messageList],
+  ([area, list], _, cleanup) => {
+    if (!area || !list) return;
+    if (followScroll.value) scrollToLatest();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followScroll.value) scrollToLatest();
+      else onScroll();
+    });
+    observer.observe(area);
+    observer.observe(list);
+    cleanup(() => observer.disconnect());
+  },
+  { flush: "post" },
+);
 watch(
   () => [
     messages.value.length,
@@ -524,8 +648,8 @@ watch(draft, async () => {
   }
 });
 const MENU_SIZES = {
-  conversation: { width: 156, height: 116 },
-  header: { width: 168, height: 116 },
+  conversation: { width: 156, height: 156 },
+  header: { width: 168, height: 156 },
 };
 function toggleMenu(event: MouseEvent, next: MenuState) {
   const current = menu.value;
@@ -620,7 +744,10 @@ function onSelectKeydown(event: KeyboardEvent) {
 let unsubscribeEnter: (() => void) | undefined,
   unsubscribeData: (() => void) | undefined;
 onMounted(() => {
-  unsubscribeEnter = bridge.onEnter(() => input.value?.focus());
+  unsubscribeEnter = bridge.onEnter((intent) => {
+    if (intent === "new-chat") requestNewChat();
+    else if (!modal.value && !confirmState.value) input.value?.focus();
+  });
   unsubscribeData = bridge.onDataChange(store.reload);
   document.addEventListener("pointerdown", onMenuPointerDown, true);
   window.addEventListener("keydown", onMenuKeydown);
@@ -672,7 +799,11 @@ onBeforeUnmount(() => {
         :providers="state.providers"
         @select="switchAssistant"
       />
-      <button class="new-chat" :disabled="state.fatalError" @click="newChat">
+      <button
+        class="new-chat"
+        :disabled="state.fatalError"
+        @click="requestNewChat"
+      >
         <Plus :size="15" />新建聊天
       </button>
       <div class="chat-search">
@@ -695,6 +826,14 @@ onBeforeUnmount(() => {
           <X :size="12" />
         </button>
       </div>
+      <button
+        v-if="drafts[assistantDraftKey] && !selecting && !searchQuery.trim()"
+        class="assistant-draft text-button"
+        type="button"
+        @click="openAssistantDraft"
+      >
+        <Pencil :size="13" />本机草稿
+      </button>
       <div class="list-heading">
         <template v-if="selecting">
           <span class="list-heading-count">已选 {{ selectedCount }} 项</span>
@@ -757,6 +896,14 @@ onBeforeUnmount(() => {
             >
               <Check v-if="isSelected(conversation.id)" :size="11" />
             </span>
+            <Pin
+              v-if="pinTime(conversation)"
+              class="pin-icon"
+              :size="12"
+              role="img"
+              aria-label="已置顶"
+            />
+            <span v-if="drafts[conversation.id]" class="draft-label">草稿</span>
             <span class="conversation-text">
               <span class="conversation-title">{{ conversation.title }}</span>
               <span
@@ -765,7 +912,18 @@ onBeforeUnmount(() => {
                 >{{ snippetFor(conversation.id) }}</span
               >
             </span>
-            <i v-if="state.active[conversation.id]" class="activity-dot" />
+            <i
+              v-if="state.active[conversation.id]"
+              class="activity-dot"
+              role="img"
+              aria-label="正在生成"
+            />
+            <i
+              v-else-if="state.unread.has(conversation.id)"
+              class="unread-dot"
+              role="img"
+              aria-label="有新回复"
+            />
           </button>
           <button
             v-if="!selecting"
@@ -894,7 +1052,7 @@ onBeforeUnmount(() => {
           </div>
           <h2>今天想聊点什么？</h2>
         </div>
-        <div v-else class="messages">
+        <div v-else ref="messageList" class="messages">
           <button
             v-if="hiddenMessageCount"
             type="button"
@@ -916,12 +1074,23 @@ onBeforeUnmount(() => {
               !running
             "
             @copy="copy"
+            @edit="refillQuestion(message)"
             @open-link="bridge.openExternal"
             @retry="act(() => store.send('', message.id))"
           />
         </div>
       </section>
       <div class="composer-area">
+        <button
+          v-if="messages.length && !followScroll"
+          class="back-to-latest"
+          type="button"
+          aria-label="回到最新消息"
+          title="回到最新消息"
+          @click="scrollToLatest"
+        >
+          <ArrowDown :size="16" />
+        </button>
         <div class="composer" :class="{ busy: running }">
           <textarea
             ref="input"
@@ -1005,7 +1174,11 @@ onBeforeUnmount(() => {
       class="conversation-menu"
       role="menu"
       aria-label="聊天操作"
-      :style="{ top: `${menuAnchor.top}px`, left: `${menuAnchor.left}px` }"
+      :style="{
+        top: `${menuAnchor.top}px`,
+        left: `${menuAnchor.left}px`,
+        width: `${MENU_SIZES[menu.kind].width}px`,
+      }"
     >
       <template v-if="menu.kind === 'conversation'">
         <button
@@ -1017,14 +1190,6 @@ onBeforeUnmount(() => {
         </button>
         <button type="button" role="menuitem" @click.stop="openPrompt(menu.id)">
           <FileText :size="14" />查看系统提示词
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          class="danger"
-          @click.stop="removeConversation(menu.id)"
-        >
-          <Trash2 :size="14" />删除会话
         </button>
       </template>
       <template v-else>
@@ -1039,14 +1204,21 @@ onBeforeUnmount(() => {
         >
           <Pencil :size="14" />重命名聊天
         </button>
+      </template>
+      <template v-if="menuChat">
+        <button type="button" role="menuitem" @click.stop="togglePin">
+          <template v-if="pinTime(menuChat)"
+            ><PinOff :size="14" />取消置顶</template
+          >
+          <template v-else><Pin :size="14" />置顶</template>
+        </button>
         <button
-          v-if="chat"
           type="button"
           role="menuitem"
           class="danger"
-          @click.stop="removeChat"
+          @click.stop="removeConversation(menuChat.id)"
         >
-          <Trash2 :size="14" />删除聊天
+          <Trash2 :size="14" />{{ headerMenuOpen ? "删除聊天" : "删除会话" }}
         </button>
       </template>
     </div>

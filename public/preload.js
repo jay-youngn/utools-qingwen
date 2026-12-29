@@ -6,6 +6,7 @@ const storage = createStorage(utools);
 const requests = new Map();
 const enterListeners = new Set();
 const dataListeners = new Set();
+let pendingEnterIntent = null;
 
 // Keep this file and lib/ unbundled. See README: uTools preload constraints.
 window.aiAssistant = {
@@ -55,7 +56,9 @@ window.aiAssistant = {
     requests.set(input.requestId, handle);
   },
   cancel: (requestId) => requests.get(requestId)?.cancel(),
-  copyText: (text) => utools.copyText(text),
+  copyText(text) {
+    if (utools.copyText(text) === false) throw new Error("复制失败，请重试");
+  },
   openExternal(url) {
     if (!/^(https?:|mailto:)/i.test(url)) throw new Error("不支持此链接类型");
     if (typeof utools.shellOpenExternal === "function") {
@@ -78,6 +81,11 @@ window.aiAssistant = {
   },
   onEnter(callback) {
     enterListeners.add(callback);
+    if (pendingEnterIntent) {
+      const intent = pendingEnterIntent;
+      pendingEnterIntent = null;
+      callback(intent);
+    }
     return () => enterListeners.delete(callback);
   },
   onDataChange(callback) {
@@ -86,7 +94,14 @@ window.aiAssistant = {
   },
 };
 
-utools.onPluginEnter(() => enterListeners.forEach((callback) => callback()));
+utools.onPluginEnter((action) => {
+  const intent = action?.code === "qingwen-new-chat" ? "new-chat" : "focus";
+  if (enterListeners.size) {
+    enterListeners.forEach((callback) => callback(intent));
+  } else if (pendingEnterIntent !== "new-chat") {
+    pendingEnterIntent = intent;
+  }
+});
 utools.onPluginOut((isKill) => {
   // Hiding is not shutdown: active responses continue in their original conversations.
   if (isKill) for (const handle of [...requests.values()]) handle.cancel();

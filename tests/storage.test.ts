@@ -46,7 +46,56 @@ function database() {
   return { docs, secrets, utools, storage: createStorage(utools) };
 }
 
+function preloadHost() {
+  let enter!: (action?: { code?: string; payload?: unknown }) => void;
+  const copyText = vi.fn<(text: string) => boolean | void>();
+  const onPluginEnter = vi.fn((callback: typeof enter) => {
+    enter = callback;
+  });
+  const window: { aiAssistant?: Bridge } = {};
+  runInNewContext(
+    readFileSync(new URL("../public/preload.js", import.meta.url), "utf8"),
+    {
+      window,
+      utools: {
+        ...database().utools,
+        copyText,
+        onPluginEnter,
+        onPluginOut: vi.fn(),
+      },
+      require: (path: string) =>
+        path.includes("storage")
+          ? { createStorage }
+          : { startRequest: vi.fn() },
+    },
+  );
+  return { bridge: window.aiAssistant!, enter, copyText, onPluginEnter };
+}
+
 describe("uTools 数据存储适配", () => {
+  it("置顶时间随聊天往返保存，取消置顶移除字段，旧聊天无需迁移", () => {
+    const { storage, utools, docs } = database();
+    storage.save("conversation", {
+      id: "c1",
+      title: "旧聊天",
+      updatedAt: 10,
+      ignored: "不属于白名单",
+    });
+    const reopen = () => createStorage(utools).load().conversations[0];
+    const previous = reopen();
+    expect(previous.pinnedAt).toBeUndefined();
+    expect(previous).not.toHaveProperty("ignored");
+
+    storage.save("conversation", { ...previous, pinnedAt: 20 });
+    expect(reopen()).toEqual({ ...previous, pinnedAt: 20 });
+    expect(docs.get("qingwen/conversation/c1").value.pinnedAt).toBe(20);
+
+    storage.save("conversation", { ...reopen(), pinnedAt: undefined });
+    expect(reopen()).toEqual(previous);
+    expect(docs.get("qingwen/conversation/c1").value).not.toHaveProperty(
+      "pinnedAt",
+    );
+  });
   it("真实存储往返保留助手头像和自定义参数，修改默认值不改变既有聊天快照", () => {
     const { storage, utools } = database();
     storage.saveProvider(provider);
@@ -304,6 +353,91 @@ describe("uTools 数据存储适配", () => {
 });
 
 describe("preload 生命周期", () => {
+  it("只注册一次宿主监听，按 feature code 分发热启动意图且支持退订", () => {
+    const { bridge, enter, onPluginEnter } = preloadHost();
+    const first = vi.fn();
+    const second = vi.fn();
+    const unsubscribe = bridge.onEnter(first);
+    const unsubscribeSecond = bridge.onEnter(second);
+    expect(onPluginEnter).toHaveBeenCalledOnce();
+    const manifest = JSON.parse(
+      readFileSync(new URL("../public/plugin.json", import.meta.url), "utf8"),
+    );
+    const primary = manifest.features.find(
+      (feature: { code: string }) => feature.code === "qingwen",
+    );
+    expect(primary.cmds).toEqual(["轻问", "AI 聊天", "模型对话", "AI 对话"]);
+    for (const payload of primary.cmds) enter({ code: primary.code, payload });
+    enter({ code: "qingwen", payload: "轻问 新聊天" });
+    enter();
+    enter({});
+    enter({ code: "unknown" });
+    expect(first.mock.calls.map(([intent]) => intent)).toEqual(
+      Array(8).fill("focus"),
+    );
+
+    enter({ code: "qingwen-new-chat", payload: "其他内容" });
+    expect(first).toHaveBeenLastCalledWith("new-chat");
+    expect(second).toHaveBeenLastCalledWith("new-chat");
+    unsubscribe();
+    enter({ code: "qingwen-new-chat" });
+    expect(first).toHaveBeenCalledTimes(9);
+    expect(second).toHaveBeenCalledTimes(10);
+    unsubscribeSecond();
+    const remounted = vi.fn();
+    bridge.onEnter(remounted);
+    expect(remounted).not.toHaveBeenCalled();
+  });
+  it("冷启动新建合并一次，普通聚焦不覆盖，派发前消费且重新挂载不重播", () => {
+    const { bridge, enter } = preloadHost();
+    enter({ code: "qingwen-new-chat" });
+    enter({ code: "qingwen-new-chat" });
+    enter({ code: "qingwen" });
+    enter();
+    const nested = vi.fn();
+    let unsubscribeNested!: () => void;
+    const receive = vi.fn(() => {
+      unsubscribeNested = bridge.onEnter(nested);
+    });
+    const unsubscribe = bridge.onEnter(receive);
+    expect(receive).toHaveBeenCalledExactlyOnceWith("new-chat");
+    expect(nested).not.toHaveBeenCalled();
+    unsubscribe();
+    unsubscribeNested();
+    const remounted = vi.fn();
+    const unsubscribeRemounted = bridge.onEnter(remounted);
+    expect(remounted).not.toHaveBeenCalled();
+    unsubscribeRemounted();
+    enter({ code: "qingwen" });
+    const focus = vi.fn();
+    bridge.onEnter(focus);
+    expect(focus).toHaveBeenCalledExactlyOnceWith("focus");
+  });
+  it("测试桥显式派发两种进入意图并支持退订", () => {
+    const mock = memoryBridge();
+    const receive = vi.fn();
+    const unsubscribe = mock.bridge.onEnter(receive);
+    mock.enter("focus");
+    mock.enter("new-chat");
+    expect(receive.mock.calls).toEqual([["focus"], ["new-chat"]]);
+    unsubscribe();
+    mock.enter("new-chat");
+    expect(receive).toHaveBeenCalledTimes(2);
+  });
+  it("复制只有显式 false 才报错，成功不泄露宿主布尔返回值", () => {
+    const { bridge, copyText } = preloadHost();
+    copyText.mockReturnValueOnce(false);
+    expect(() => bridge.copyText("复制失败")).toThrow("复制失败");
+    copyText.mockReturnValueOnce(true);
+    expect(bridge.copyText("复制成功")).toBeUndefined();
+    expect(bridge.copyText("兼容无返回值")).toBeUndefined();
+    copyText.mockImplementationOnce(() => {
+      throw new Error("clipboard unavailable");
+    });
+    expect(() => bridge.copyText("宿主错误")).toThrow("clipboard unavailable");
+    expect(copyText).toHaveBeenNthCalledWith(1, "复制失败");
+    expect(copyText).toHaveBeenNthCalledWith(2, "复制成功");
+  });
   it("隐藏继续生成、结束运行取消、进入和同步事件可取消订阅", () => {
     const mock = database();
     let enter: () => void, out: (kill: boolean) => void, pulled: () => void;

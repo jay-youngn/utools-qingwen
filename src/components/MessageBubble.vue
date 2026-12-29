@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Copy, Check, RotateCcw, AlertCircle } from "lucide-vue-next";
-import { renderMarkdown } from "../markdown";
+import {
+  Copy,
+  Check,
+  RotateCcw,
+  AlertCircle,
+  Pencil,
+  ClipboardType,
+} from "lucide-vue-next";
+import { markdownToPlainText, renderMarkdown } from "../markdown";
 import type { Message } from "../types";
 const props = defineProps<{
   message: Message;
@@ -10,7 +17,8 @@ const props = defineProps<{
   unanswered?: boolean;
 }>();
 const emit = defineEmits<{
-  copy: [text: string];
+  copy: [text: string, onSuccess: () => void];
+  edit: [];
   openLink: [url: string];
   retry: [];
 }>();
@@ -46,7 +54,7 @@ watch(
   },
 );
 const html = computed(() => renderMarkdown(rendered.value));
-const copied = ref(false);
+const copied = ref<"markdown" | "plain" | null>(null);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let codeButton: HTMLElement | null = null;
 let codeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -61,13 +69,19 @@ const statuses = {
   cancelled: "已停止生成",
   error: "生成失败",
 };
-function copy() {
-  emit("copy", props.message.content);
-  copied.value = true;
-  clearTimeout(copyTimer);
-  copyTimer = setTimeout(() => {
-    copied.value = false;
-  }, 1600);
+function copy(format: "markdown" | "plain") {
+  const content = props.message.content;
+  emit(
+    "copy",
+    format === "plain" ? markdownToPlainText(content) : content,
+    () => {
+      copied.value = format;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copied.value = null;
+      }, 1600);
+    },
+  );
 }
 function markCodeCopied(button: HTMLElement) {
   codeButton?.removeAttribute("data-copied");
@@ -86,8 +100,8 @@ function contentClick(event: MouseEvent) {
     emit(
       "copy",
       button.closest(".code-block")?.querySelector("code")?.textContent || "",
+      () => markCodeCopied(button),
     );
-    markCodeCopied(button);
     return;
   }
   const link = target.closest("a");
@@ -140,23 +154,39 @@ function contentClick(event: MouseEvent) {
         >
       </div>
       <div
-        v-if="
-          (message.role === 'assistant' || unanswered) &&
-          message.status !== 'generating' &&
-          (message.content || retryable)
-        "
+        v-if="message.status !== 'generating' && (message.content || retryable)"
         class="message-actions"
       >
         <button
-          v-if="message.role === 'assistant' && message.content"
+          v-if="message.role === 'user'"
           class="text-button"
-          aria-label="复制回复"
-          @click="copy"
+          @click="emit('edit')"
         >
-          <Check v-if="copied" :size="12" /><Copy v-else :size="12" />{{
-            copied ? "已复制" : "复制"
-          }}</button
-        ><button v-if="retryable" class="text-button" @click="emit('retry')">
+          <Pencil :size="12" />重新编辑
+        </button>
+        <template v-else-if="message.content">
+          <button
+            class="text-button"
+            aria-label="复制回复"
+            @click="copy('markdown')"
+          >
+            <Check v-if="copied === 'markdown'" :size="12" /><Copy
+              v-else
+              :size="12"
+            />{{ copied === "markdown" ? "已复制" : "复制" }}
+          </button>
+          <button
+            class="text-button"
+            aria-label="复制纯文本"
+            @click="copy('plain')"
+          >
+            <Check v-if="copied === 'plain'" :size="12" /><ClipboardType
+              v-else
+              :size="12"
+            />{{ copied === "plain" ? "已复制" : "复制纯文本" }}
+          </button>
+        </template>
+        <button v-if="retryable" class="text-button" @click="emit('retry')">
           <RotateCcw :size="12" />{{ unanswered ? "重试回复" : "重新生成" }}
         </button>
       </div>

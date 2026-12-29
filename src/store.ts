@@ -1,5 +1,10 @@
 import { reactive } from "vue";
-import { readLastAssistantId, writeLastAssistantId } from "./preferences";
+import {
+  readLastAssistantId,
+  readLastConversationByAssistant,
+  writeLastAssistantId,
+  writeLastConversationByAssistant,
+} from "./preferences";
 import {
   PURGE_DELAY,
   readPendingDelete,
@@ -33,6 +38,7 @@ import type {
 
 export function createChatStore(bridge: Bridge) {
   let initialized = false;
+  let lastConversations = readLastConversationByAssistant();
   // Only conversations the user actually opened (plus active ones) keep their messages in memory.
   const loadedConversations = new Set<string>();
   let messageIndex: Map<string, Message[]> | null = null;
@@ -49,6 +55,7 @@ export function createChatStore(bridge: Bridge) {
       string,
       { requestId: string; messageId: string; providerId: string }
     >,
+    unread: new Set<string>(),
     unsaved: {} as Record<string, { kind: RecordKind; value: RecordValue }>,
     /** 软删后等待硬删的会话；库中记录仍在，只是从列表隐藏。 */
     pendingDelete: readPendingDelete() as PendingDeleteMap,
@@ -134,6 +141,47 @@ export function createChatStore(bridge: Bridge) {
     ].sort((a, b) => a.createdAt - b.createdAt);
     invalidateMessages();
   }
+  function rememberConversation(assistantId: string, conversationId: string) {
+    lastConversations = {
+      ...lastConversations,
+      [assistantId]: conversationId,
+    };
+    writeLastConversationByAssistant(lastConversations);
+  }
+  function forgetConversation(id: string) {
+    for (const [assistantId, selected] of Object.entries(lastConversations)) {
+      if (selected !== id) continue;
+      delete lastConversations[assistantId];
+      writeLastConversationByAssistant(lastConversations);
+    }
+  }
+  function commitSelection(
+    assistantId: string,
+    conversationId: string,
+    remember = true,
+  ) {
+    state.assistantId = assistantId;
+    state.conversationId = conversationId;
+    writeLastAssistantId(assistantId);
+    if (remember) rememberConversation(assistantId, conversationId);
+    state.unread.delete(conversationId);
+  }
+  function select(assistantId: string, conversationId: string) {
+    if (!state.assistants.some((item) => item.id === assistantId))
+      throw new Error("助手不存在或已被删除");
+    if (conversationId) {
+      if (
+        !state.conversations.some(
+          (item) =>
+            item.id === conversationId && item.assistantId === assistantId,
+        ) ||
+        state.pendingDelete[conversationId]
+      )
+        throw new Error("聊天不存在");
+      ensureLoaded(conversationId);
+    }
+    commitSelection(assistantId, conversationId);
+  }
   function reload() {
     try {
       const snapshot = bridge.load();
@@ -174,6 +222,23 @@ export function createChatStore(bridge: Bridge) {
         state.conversations.filter((item) => !hiddenIds.has(item.id)),
         (c) => activeIds.has(c.id) || pendingIds.has(c.id),
       );
+      // Retained local chats and their retry snapshots must not undo a synced pin.
+      const incomingChats = new Map(
+        snapshot.conversations.map((item) => [item.id, item]),
+      );
+      for (const current of state.conversations) {
+        if (!activeIds.has(current.id) && !pendingIds.has(current.id)) continue;
+        const incoming = incomingChats.get(current.id);
+        if (!incoming) continue;
+        const unsaved = state.unsaved[current.id];
+        const copies = [current];
+        if (unsaved?.kind === "conversation" && "assistantId" in unsaved.value)
+          copies.push(unsaved.value);
+        for (const copy of copies) {
+          if (incoming.pinnedAt === undefined) delete copy.pinnedAt;
+          else copy.pinnedAt = incoming.pinnedAt;
+        }
+      }
       const stillExists = new Set(state.conversations.map((item) => item.id));
       for (const id of [...loadedConversations])
         if (!stillExists.has(id)) loadedConversations.delete(id);
@@ -186,22 +251,47 @@ export function createChatStore(bridge: Bridge) {
         (m) => activeIds.has(m.conversationId) || pendingIds.has(m.id),
       ).sort((a, b) => a.createdAt - b.createdAt);
       invalidateMessages();
-      if (!state.assistants.some((item) => item.id === state.assistantId)) {
+      const currentAssistantExists = state.assistants.some(
+        (item) => item.id === state.assistantId,
+      );
+      if (!initialized || !currentAssistantExists) {
         const saved = readLastAssistantId();
         const restored = state.assistants.some((item) => item.id === saved)
           ? saved
           : state.assistants[0]?.id || "";
-        state.assistantId = restored;
-        if (restored) writeLastAssistantId(restored);
-      }
-      if (
+        const remembered = lastConversations[restored];
+        const target = state.conversations.find(
+          (item) => item.id === remembered && item.assistantId === restored,
+        );
+        if (target) ensureLoaded(target.id);
+        commitSelection(
+          restored,
+          target?.id || "",
+          Boolean(target) || remembered === "",
+        );
+      } else if (
+        state.conversationId &&
         !state.conversations.some(
           (item) =>
             item.id === state.conversationId &&
             item.assistantId === state.assistantId,
         )
-      )
-        state.conversationId = "";
+      ) {
+        commitSelection(state.assistantId, "");
+      }
+      const known = new Map(incomingChats);
+      for (const chat of state.conversations) known.set(chat.id, chat);
+      const retained = Object.entries(lastConversations).filter(
+        ([assistantId, id]) =>
+          state.assistants.some((item) => item.id === assistantId) &&
+          (!id || known.get(id)?.assistantId === assistantId),
+      );
+      if (retained.length !== Object.keys(lastConversations).length) {
+        lastConversations = Object.fromEntries(retained);
+        writeLastConversationByAssistant(lastConversations);
+      }
+      for (const id of state.unread)
+        if (!known.has(id)) state.unread.delete(id);
       state.fatalError = false;
       state.error = "";
       if (!initialized) initialized = true;
@@ -246,19 +336,34 @@ export function createChatStore(bridge: Bridge) {
   }
   function selectAssistant(id: string) {
     if (!state.assistants.some((item) => item.id === id)) return;
-    state.assistantId = id;
-    writeLastAssistantId(id);
+    const remembered = lastConversations[id];
+    const target = state.conversations.find(
+      (item) => item.id === remembered && item.assistantId === id,
+    );
     const latest = [...state.conversations]
       .filter((item) => item.assistantId === id)
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    state.conversationId = latest?.id || "";
-    if (latest) ensureLoaded(latest.id);
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0];
+    select(id, remembered === "" ? "" : target?.id || latest?.id || "");
   }
   function selectConversation(id: string) {
     const target = state.conversations.find((item) => item.id === id);
     if (!target) throw new Error("聊天不存在");
-    state.conversationId = id;
-    ensureLoaded(id);
+    select(target.assistantId, id);
+  }
+  function selectAssistantDraft() {
+    select(state.assistantId, "");
+  }
+  function canReuseCurrentConversation() {
+    if (state.fatalError) throw new Error("请先恢复数据库连接");
+    const current = conversation();
+    if (
+      !current ||
+      current.assistantId !== state.assistantId ||
+      state.pendingDelete[current.id]
+    )
+      return false;
+    ensureLoaded(current.id);
+    return !state.active[current.id] && messagesOf(current.id).length === 0;
   }
   function newConversation(overrides?: ConversationOverrides) {
     if (state.fatalError) throw new Error("请先恢复数据库连接");
@@ -277,7 +382,7 @@ export function createChatStore(bridge: Bridge) {
     state.conversations.push(created);
     loadedConversations.add(created.id);
     // A brand new conversation has no messages yet, so there is nothing to load.
-    state.conversationId = created.id;
+    commitSelection(created.assistantId, created.id);
     return state.conversations.find((item) => item.id === created.id)!;
   }
   function updateConversation(value: Conversation) {
@@ -290,6 +395,14 @@ export function createChatStore(bridge: Bridge) {
         : value;
     persist("conversation", next);
     state.conversations[index] = JSON.parse(JSON.stringify(next));
+  }
+  function setPinned(id: string, pinned: boolean) {
+    const current = state.conversations.find((item) => item.id === id);
+    if (!current || state.pendingDelete[id]) throw new Error("聊天不存在");
+    const next = { ...current };
+    if (pinned) next.pinnedAt = Math.max(1, Date.now());
+    else delete next.pinnedAt;
+    updateConversation(next);
   }
   function saveAssistant(value: Assistant) {
     if (!value.name.trim()) throw new Error("请输入助手名称");
@@ -442,8 +555,11 @@ export function createChatStore(bridge: Bridge) {
     invalidateMessages();
     bridge.remove("conversation", id);
     delete state.unsaved[id];
+    delete state.active[id];
+    state.unread.delete(id);
     state.conversations = state.conversations.filter((item) => item.id !== id);
-    if (state.conversationId === id) state.conversationId = "";
+    if (state.conversationId === id) commitSelection(state.assistantId, "");
+    else forgetConversation(id);
   }
   function removeAssistant(id: string) {
     if (!state.assistants.some((item) => item.id === id))
@@ -464,6 +580,8 @@ export function createChatStore(bridge: Bridge) {
     persistPending();
     bridge.remove("assistant", id);
     state.assistants = state.assistants.filter((item) => item.id !== id);
+    delete lastConversations[id];
+    writeLastConversationByAssistant(lastConversations);
     if (state.assistantId === id) selectAssistant(state.assistants[0]!.id);
   }
   /** Hide chats immediately and schedule the real delete; the database stays untouched. */
@@ -485,7 +603,8 @@ export function createChatStore(bridge: Bridge) {
     state.conversations = state.conversations.filter(
       (item) => !hidden.has(item.id),
     );
-    if (hidden.has(state.conversationId)) state.conversationId = "";
+    if (hidden.has(state.conversationId))
+      commitSelection(state.assistantId, "");
     persistPending();
     return [...hidden];
   }
@@ -518,7 +637,11 @@ export function createChatStore(bridge: Bridge) {
       delete state.pendingDelete[id];
       const record = snapshot.conversations.find((item) => item.id === id);
       // Deleted on another device meanwhile: nothing left to restore.
-      if (!record) continue;
+      if (!record) {
+        state.unread.delete(id);
+        forgetConversation(id);
+        continue;
+      }
       if (!state.conversations.some((item) => item.id === id))
         state.conversations.push(record);
       // A reload while pending dropped its messages from memory; read them back.
@@ -776,6 +899,12 @@ export function createChatStore(bridge: Bridge) {
         (item) => item.id === chatId,
       );
       if (currentChat) {
+        if (
+          event.type === "done" &&
+          event.status === "completed" &&
+          state.conversationId !== chatId
+        )
+          state.unread.add(chatId);
         currentChat.updatedAt = Date.now();
         persistTerminal("conversation", currentChat);
       }
@@ -817,8 +946,11 @@ export function createChatStore(bridge: Bridge) {
     unansweredMessages,
     selectAssistant,
     selectConversation,
+    selectAssistantDraft,
+    canReuseCurrentConversation,
     newConversation,
     updateConversation,
+    setPinned,
     saveAssistant,
     saveProvider,
     removeProvider,

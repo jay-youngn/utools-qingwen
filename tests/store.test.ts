@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { computed } from "vue";
 import { createChatStore } from "../src/store";
 import { defaultParameters } from "../src/domain";
+import type { Conversation, GenerationEvent } from "../src/types";
 import { assistant, memoryBridge, provider } from "./helpers";
 
 beforeEach(() => localStorage.clear());
 
-const seedChat = (id: string, title: string, updatedAt: number) => ({
+const seedChat = (
+  id: string,
+  title: string,
+  updatedAt: number,
+): Conversation => ({
   id,
   assistantId: assistant.id,
   title,
@@ -76,8 +82,7 @@ describe("聊天状态与持久化", () => {
     reopened.reload();
     expect(reopened.state.fatalError).toBe(false);
     expect(reopened.state.error).toBe("");
-    expect(reopened.state.messages).toHaveLength(0);
-    reopened.selectConversation(chatId);
+    expect(reopened.state.conversationId).toBe(chatId);
     expect(reopened.state.messages).toHaveLength(1);
     expect(
       reopened.unansweredMessages(chatId).map((item) => item.content),
@@ -449,7 +454,7 @@ describe("聊天状态与持久化", () => {
     expect(mock.data.messages).toHaveLength(0);
     expect(mock.data.conversations).toHaveLength(0);
   });
-  it("重开插件恢复最后切换的助手及其最近聊天，失效记录回落首个并写回", () => {
+  it("重开插件恢复最后切换的助手及其聊天，失效助手回落首个并写回", () => {
     const second = { ...assistant, id: "assistant-2", name: "第二助手" };
     const mock = memoryBridge({ assistants: [assistant, second] });
     const store = createChatStore(mock.bridge);
@@ -458,12 +463,385 @@ describe("聊天状态与持久化", () => {
     expect(localStorage.getItem("qingwen:last-assistant")).toBe(second.id);
     const reopened = createChatStore(mock.bridge);
     expect(reopened.state.assistantId).toBe(second.id);
-    expect(reopened.state.conversationId).toBe("");
+    expect(reopened.state.conversationId).toBe(chat.id);
     expect(reopened.state.conversations[0]!.assistantId).toBe(second.id);
     localStorage.setItem("qingwen:last-assistant", "deleted-assistant");
     const fallback = createChatStore(mock.bridge);
     expect(fallback.state.assistantId).toBe(assistant.id);
     expect(localStorage.getItem("qingwen:last-assistant")).toBe(assistant.id);
+  });
+
+  const LAST_CONVERSATIONS_KEY = "qingwen:last-conversation-by-assistant";
+  const remembered = () =>
+    JSON.parse(localStorage.getItem(LAST_CONVERSATIONS_KEY) || "{}");
+
+  describe("会话选择、置顶与后台完成", () => {
+    const second = { ...assistant, id: "assistant-2", name: "第二助手" };
+    const seeded = () =>
+      memoryBridge({
+        assistants: [assistant, second],
+        conversations: [
+          { ...seedChat("old", "较早聊天", 10), pinnedAt: 100 },
+          seedChat("new", "最近聊天", 20),
+          { ...seedChat("other", "其他助手", 30), assistantId: second.id },
+        ],
+        messages: [seedMsg("m-old", "old"), seedMsg("m-new", "new")],
+      });
+
+    it("无记忆冷启动留白，手动切换选择最近更新而非置顶聊天", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      expect(store.state.conversationId).toBe("");
+      expect(mock.bridge.loadMessages).not.toHaveBeenCalled();
+      store.selectAssistant(second.id);
+      store.selectAssistant(assistant.id);
+      expect(store.state.conversationId).toBe("new");
+      expect(remembered()[assistant.id]).toBe("new");
+    });
+
+    it("每个助手恢复上次打开的聊天，重启只加载记忆目标，显式空白也保留", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      store.selectConversation("old");
+      store.selectAssistant(second.id);
+      store.selectAssistant(assistant.id);
+      expect(store.state.conversationId).toBe("old");
+      vi.mocked(mock.bridge.loadMessages).mockClear();
+      const reopened = createChatStore(mock.bridge);
+      expect(reopened.state.conversationId).toBe("old");
+      expect(mock.bridge.loadMessages).toHaveBeenCalledExactlyOnceWith("old");
+      reopened.selectAssistantDraft();
+      expect(remembered()[assistant.id]).toBe("");
+      reopened.selectAssistant(second.id);
+      reopened.selectAssistant(assistant.id);
+      expect(reopened.state.conversationId).toBe("");
+      expect(createChatStore(mock.bridge).state.conversationId).toBe("");
+      expect(mock.data.conversations).toHaveLength(3);
+    });
+
+    it.each(["missing", "other"])("无效记忆 %s 按无记忆处理", (id) => {
+      localStorage.setItem(
+        LAST_CONVERSATIONS_KEY,
+        JSON.stringify({
+          [assistant.id]: id,
+          [second.id]: 42,
+        }),
+      );
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      expect(store.state.conversationId).toBe("");
+      expect(mock.bridge.loadMessages).not.toHaveBeenCalled();
+      store.selectAssistant(assistant.id);
+      expect(store.state.conversationId).toBe("new");
+      expect(remembered()[second.id]).toBeUndefined();
+    });
+
+    it("启动记忆目标读取失败时保留偏好，重试恢复原目标", () => {
+      localStorage.setItem(
+        LAST_CONVERSATIONS_KEY,
+        JSON.stringify({ [assistant.id]: "old" }),
+      );
+      const mock = seeded();
+      vi.mocked(mock.bridge.loadMessages).mockImplementationOnce(() => {
+        throw new Error("消息读取失败");
+      });
+      const store = createChatStore(mock.bridge);
+      expect(store.state.fatalError).toBe(true);
+      expect(store.state.error).toBe("消息读取失败");
+      expect(remembered()[assistant.id]).toBe("old");
+      expect(store.state.conversationId).toBe("");
+      store.reload();
+      expect(store.state.fatalError).toBe(false);
+      expect(store.state.conversationId).toBe("old");
+      expect(store.state.messages.map((item) => item.id)).toEqual(["m-old"]);
+    });
+
+    it("打开聊天或切助手读取失败不提交选择、偏好或已读状态", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      store.selectConversation("old");
+      store.state.unread.add("other");
+      const previous = localStorage.getItem(LAST_CONVERSATIONS_KEY);
+      vi.mocked(mock.bridge.loadMessages).mockImplementationOnce(() => {
+        throw new Error("读取失败");
+      });
+      expect(() => store.selectAssistant(second.id)).toThrow("读取失败");
+      expect(store.state.assistantId).toBe(assistant.id);
+      expect(store.state.conversationId).toBe("old");
+      expect(localStorage.getItem(LAST_CONVERSATIONS_KEY)).toBe(previous);
+      expect(store.state.unread.has("other")).toBe(true);
+      vi.mocked(mock.bridge.loadMessages).mockImplementationOnce(() => {
+        throw new Error("仍然失败");
+      });
+      expect(() => store.selectConversation("other")).toThrow("仍然失败");
+      expect(store.state.conversationId).toBe("old");
+      store.selectConversation("other");
+      expect(store.state.assistantId).toBe(second.id);
+      expect(store.state.unread.has("other")).toBe(false);
+    });
+
+    it("损坏或不可用的本机存储不阻止当前进程记忆选择", () => {
+      localStorage.setItem(LAST_CONVERSATIONS_KEY, "{broken");
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("不可读取");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("不可写入");
+      });
+      store.selectConversation("old");
+      store.selectAssistant(second.id);
+      store.selectAssistant(assistant.id);
+      expect(store.state.conversationId).toBe("old");
+      store.reload();
+      expect(store.state.conversationId).toBe("old");
+      expect(store.state.fatalError).toBe(false);
+    });
+
+    it("同步保留当前聊天与主动空白，确认远端删除才清理引用与未读", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      store.selectConversation("old");
+      store.selectAssistant(second.id);
+      store.selectConversation("new");
+      store.state.unread.add("other");
+      store.reload();
+      expect(store.state.conversationId).toBe("new");
+      store.selectAssistantDraft();
+      store.reload();
+      expect(store.state.conversationId).toBe("");
+      expect(remembered()[assistant.id]).toBe("");
+      mock.data.conversations.splice(
+        mock.data.conversations.findIndex((item) => item.id === "other"),
+        1,
+      );
+      store.reload();
+      expect(remembered()[second.id]).toBeUndefined();
+      expect(store.state.unread.has("other")).toBe(false);
+      store.selectConversation("old");
+      mock.data.conversations.splice(
+        mock.data.conversations.findIndex((item) => item.id === "old"),
+        1,
+      );
+      store.reload();
+      expect(store.state.conversationId).toBe("");
+      expect(remembered()[assistant.id]).toBe("");
+    });
+
+    it("只检查当前聊天的完整消息，空白可复用且保持所有设置与创建语义", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      expect(store.canReuseCurrentConversation()).toBe(false);
+      store.selectConversation("old");
+      expect(store.canReuseCurrentConversation()).toBe(false);
+      const empty = store.newConversation({
+        parameters: { ...defaultParameters(), temperature: 0.2 },
+      });
+      store.setPinned(empty.id, true);
+      const before = JSON.stringify(store.conversation());
+      vi.mocked(mock.bridge.save).mockClear();
+      expect(store.canReuseCurrentConversation()).toBe(true);
+      expect(store.canReuseCurrentConversation()).toBe(true);
+      expect(JSON.stringify(store.conversation())).toBe(before);
+      expect(mock.bridge.save).not.toHaveBeenCalled();
+      expect(store.state.messages.length).toBeGreaterThan(0);
+      expect(store.newConversation().id).not.toBe(empty.id);
+    });
+
+    it("空白判断先加载当前会话，读取失败或数据库异常时拒绝复用", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      // Simulate a selected record whose messages have not been loaded yet.
+      store.state.conversationId = "old";
+      vi.mocked(mock.bridge.loadMessages).mockImplementationOnce(() => {
+        throw new Error("消息暂不可读");
+      });
+      expect(() => store.canReuseCurrentConversation()).toThrow("消息暂不可读");
+      expect(store.canReuseCurrentConversation()).toBe(false);
+      store.state.fatalError = true;
+      expect(() => store.canReuseCurrentConversation()).toThrow(
+        "恢复数据库连接",
+      );
+      store.state.fatalError = false;
+      store.send("生成中");
+      expect(store.canReuseCurrentConversation()).toBe(false);
+    });
+
+    it("新建保存失败保留选择与记忆，首次发送自动创建时也记录选择", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      store.selectConversation("old");
+      const previous = localStorage.getItem(LAST_CONVERSATIONS_KEY);
+      vi.mocked(mock.bridge.save).mockImplementationOnce(() => {
+        throw new Error("保存失败");
+      });
+      expect(() => store.newConversation()).toThrow("保存失败");
+      expect(store.state.conversationId).toBe("old");
+      expect(localStorage.getItem(LAST_CONVERSATIONS_KEY)).toBe(previous);
+      expect(store.state.conversations).toHaveLength(3);
+      store.selectAssistantDraft();
+      store.send("首次发送");
+      expect(remembered()[assistant.id]).toBe(store.state.conversationId);
+    });
+
+    it("置顶与取消只改置顶字段，保存失败不改显示或记忆", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      store.selectConversation("new");
+      const previous = localStorage.getItem(LAST_CONVERSATIONS_KEY);
+      vi.spyOn(Date, "now").mockReturnValue(500);
+      store.setPinned("old", true);
+      expect(
+        mock.data.conversations.find((item) => item.id === "old"),
+      ).toMatchObject({
+        pinnedAt: 500,
+        updatedAt: 10,
+      });
+      expect(localStorage.getItem(LAST_CONVERSATIONS_KEY)).toBe(previous);
+      expect(
+        createChatStore(mock.bridge).state.conversations.find(
+          (item) => item.id === "old",
+        )!.pinnedAt,
+      ).toBe(500);
+      vi.mocked(mock.bridge.save).mockImplementationOnce(() => {
+        throw new Error("无法保存置顶");
+      });
+      expect(() => store.setPinned("old", false)).toThrow("无法保存置顶");
+      expect(
+        store.state.conversations.find((item) => item.id === "old")!.pinnedAt,
+      ).toBe(500);
+      store.setPinned("old", false);
+      expect(
+        mock.data.conversations.find((item) => item.id === "old"),
+      ).not.toHaveProperty("pinnedAt");
+      expect(
+        mock.data.conversations.find((item) => item.id === "old")!.updatedAt,
+      ).toBe(10);
+      store.softDeleteConversations(["old"]);
+      expect(() => store.setPinned("old", true)).toThrow("聊天不存在");
+      store.dispose();
+    });
+
+    it("活跃聊天同步置顶和取消保留流式及未保存内容，完成时写回最新置顶", () => {
+      const mock = memoryBridge();
+      const store = createChatStore(mock.bridge);
+      store.send("问题");
+      const chatId = store.state.conversationId;
+      const remote = mock.data.conversations[0]!;
+      store.conversation()!.title = "本机未落库标题";
+      store.state.unsaved[chatId] = {
+        kind: "conversation",
+        value: { ...store.conversation()! },
+      };
+      mock.latest().emit({ type: "delta", text: "增量" });
+      remote.pinnedAt = 100;
+      store.reload();
+      expect(store.conversation()).toMatchObject({
+        title: "本机未落库标题",
+        pinnedAt: 100,
+      });
+      expect(store.state.messages.at(-1)!.content).toBe("增量");
+      store.retrySaving();
+      expect(mock.data.conversations[0]!.pinnedAt).toBe(100);
+      delete mock.data.conversations[0]!.pinnedAt;
+      store.reload();
+      expect(store.conversation()).not.toHaveProperty("pinnedAt");
+      mock.latest().emit({ type: "done", status: "completed", text: "完成" });
+      expect(mock.data.conversations[0]).not.toHaveProperty("pinnedAt");
+      expect(mock.data.conversations[0]!.title).toBe("本机未落库标题");
+    });
+
+    it("生成已结束但会话保存失败时，重试不覆盖远端同步的置顶", () => {
+      const mock = memoryBridge();
+      const store = createChatStore(mock.bridge);
+      store.send("问题");
+      const save = vi.mocked(mock.bridge.save);
+      const persist = save.getMockImplementation()!;
+      save.mockImplementationOnce(persist).mockImplementationOnce(() => {
+        throw new Error("会话写入失败");
+      });
+      mock.latest().emit({ type: "done", status: "completed", text: "回答" });
+      expect(store.state.unsaved[store.state.conversationId]?.kind).toBe(
+        "conversation",
+      );
+      mock.data.conversations[0]!.pinnedAt = 50;
+      store.reload();
+      store.retrySaving();
+      expect(mock.data.conversations[0]!.pinnedAt).toBe(50);
+    });
+
+    it("只有其他聊天成功完成时点亮响应式未读，打开后清除且不改原助手记忆", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      store.selectConversation("old");
+      store.send("后台问题");
+      const background = mock.latest();
+      store.selectAssistant(second.id);
+      store.send("当前问题");
+      const unreadCount = computed(() => store.state.unread.size);
+      expect(unreadCount.value).toBe(0);
+      const previous = localStorage.getItem(LAST_CONVERSATIONS_KEY);
+      background.emit({ type: "done", status: "completed", text: "完成" });
+      expect(unreadCount.value).toBe(1);
+      expect(store.state.unread.has("old")).toBe(true);
+      expect(localStorage.getItem(LAST_CONVERSATIONS_KEY)).toBe(previous);
+      mock
+        .latest()
+        .emit({ type: "done", status: "completed", text: "当前完成" });
+      expect(unreadCount.value).toBe(1);
+      store.reload();
+      expect(unreadCount.value).toBe(1);
+      expect(createChatStore(mock.bridge).state.unread.size).toBe(0);
+      store.selectAssistant(assistant.id);
+      expect(store.state.conversationId).toBe("old");
+      expect(unreadCount.value).toBe(0);
+    });
+
+    it.each<GenerationEvent>([
+      { type: "done", status: "incomplete", text: "截断" },
+      { type: "done", status: "refused", text: "拒绝" },
+      { type: "error", error: { code: "failed", message: "失败" } },
+      { type: "cancelled" },
+    ])("后台非成功事件不点亮未读：%o", (event) => {
+      const mock = memoryBridge();
+      const store = createChatStore(mock.bridge);
+      store.send("后台问题");
+      const request = mock.latest();
+      store.newConversation();
+      request.emit(event);
+      request.emit({ type: "done", status: "completed", text: "旧请求迟到" });
+      expect(store.state.unread.size).toBe(0);
+    });
+
+    it("软删保留未读和库中置顶，撤销不抢选择，硬删与助手级联清理", () => {
+      const mock = seeded();
+      const store = createChatStore(mock.bridge);
+      store.selectConversation("old");
+      store.state.unread.add("old");
+      store.softDeleteConversations(["old"]);
+      expect(store.state.conversationId).toBe("");
+      expect(remembered()[assistant.id]).toBe("");
+      store.reload();
+      expect(store.state.unread.has("old")).toBe(true);
+      mock.data.conversations.find((item) => item.id === "old")!.pinnedAt = 200;
+      store.undoDelete(["old"]);
+      expect(store.state.conversationId).toBe("");
+      expect(store.state.unread.has("old")).toBe(true);
+      expect(
+        store.state.conversations.find((item) => item.id === "old")!.pinnedAt,
+      ).toBe(200);
+      expect(remembered()[assistant.id]).toBe("");
+      store.removeConversation("old");
+      expect(store.state.unread.has("old")).toBe(false);
+      store.selectConversation("new");
+      store.state.unread.add("new");
+      store.removeAssistant(assistant.id);
+      expect(store.state.unread.size).toBe(0);
+      expect(remembered()[assistant.id]).toBeUndefined();
+      expect(store.state.assistantId).toBe(second.id);
+      store.dispose();
+    });
   });
   it("删除当前助手后切到剩余助手并更新偏好记录", () => {
     const second = { ...assistant, id: "assistant-2", name: "第二助手" };

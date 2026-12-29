@@ -9,7 +9,7 @@ import ConfirmDialog from "../src/components/ConfirmDialog.vue";
 import App from "../src/App.vue";
 import { defaultParameters, assistantAvatar, modelValue } from "../src/domain";
 import { ALL_EMOJI, recentAvatars, searchEmoji } from "../src/emoji";
-import { renderMarkdown } from "../src/markdown";
+import { markdownToPlainText, renderMarkdown } from "../src/markdown";
 import { createChatStore } from "../src/store";
 import { bridge, createPreviewBridge } from "../src/bridge";
 import type { GenerationEvent } from "../src/types";
@@ -208,7 +208,10 @@ describe("设置与消息界面", () => {
     });
     const codeCopy = wrapper.get("[data-copy-code]");
     await codeCopy.trigger("click");
-    expect(wrapper.emitted("copy")![0]).toEqual(["const x = 1\n"]);
+    const [code, copied] = wrapper.emitted<[string, () => void]>("copy")![0]!;
+    expect(code).toBe("const x = 1\n");
+    expect(codeCopy.attributes("data-copied")).toBeUndefined();
+    copied();
     expect(codeCopy.attributes("data-copied")).toBe("true");
     await wrapper.get("a").trigger("click");
     expect(wrapper.emitted("openLink")![0]).toEqual(["https://example.com"]);
@@ -244,9 +247,10 @@ describe("安全边界与完整配置流程", () => {
     expect(menuItems.map((item) => item.text())).toEqual([
       "重命名聊天",
       "查看系统提示词",
+      "置顶",
       "删除会话",
     ]);
-    await menuItems[2]!.trigger("click");
+    await menuItems[3]!.trigger("click");
     await nextTick();
     await nextTick();
     expect(wrapper.find('[role="menu"]').exists()).toBe(false);
@@ -280,7 +284,7 @@ describe("安全边界与完整配置流程", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
     expect(document.activeElement).toBe(menuItems[0]!.element);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
-    expect(document.activeElement).toBe(menuItems[2]!.element);
+    expect(document.activeElement).toBe(menuItems[3]!.element);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
     expect(document.activeElement).toBe(menuItems[0]!.element);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
@@ -306,6 +310,7 @@ describe("安全边界与完整配置流程", () => {
     expect(items.map((item) => item.text())).toEqual([
       "查看系统提示词",
       "重命名聊天",
+      "置顶",
       "删除聊天",
     ]);
     expect(document.activeElement).toBe(items[0]!.element);
@@ -1476,7 +1481,7 @@ describe("自定义助手下拉与管理面板", () => {
   });
 });
 
-describe("聊天列表批量选择与删除", () => {
+describe("聊天交互与列表管理", () => {
   const chat = (id: string, title: string, updatedAt: number) => ({
     id,
     assistantId: assistant.id,
@@ -1515,6 +1520,8 @@ describe("聊天列表批量选择与删除", () => {
       mock.bridge.removeConversationMessages,
     );
     vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    vi.spyOn(bridge, "onEnter").mockImplementation(mock.bridge.onEnter);
+    vi.spyOn(bridge, "copyText").mockImplementation(mock.bridge.copyText);
     const wrapper = mount(App, attach ? { attachTo: document.body } : {});
     return { wrapper, mock };
   }
@@ -1525,6 +1532,213 @@ describe("聊天列表批量选择与删除", () => {
       .trigger("click");
     await nextTick();
   };
+
+  it("新建按钮和快捷唤起复用空聊天，分别保留助手与聊天草稿", async () => {
+    const { wrapper, mock } = mountApp({}, true);
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="输入消息"]');
+    await input.setValue("助手草稿");
+    mock.enter("focus");
+    expect(mock.data.conversations).toHaveLength(0);
+    mock.enter("new-chat");
+    await nextTick();
+    expect(input.element.value).toBe("");
+    expect(document.activeElement).toBe(input.element);
+    await wrapper.get(".new-chat").trigger("click");
+    mock.enter("new-chat");
+    expect(mock.data.conversations).toHaveLength(1);
+    await input.setValue("原聊天草稿");
+    mock.enter("new-chat");
+    await nextTick();
+    expect(mock.data.conversations).toHaveLength(2);
+    expect(input.element.value).toBe("");
+    expect(wrapper.findAll(".draft-label")).toHaveLength(1);
+    await wrapper.get(".draft-label").trigger("click");
+    expect(input.element.value).toBe("原聊天草稿");
+    await wrapper.get(".assistant-draft").trigger("click");
+    expect(input.element.value).toBe("助手草稿");
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("首次发送建好聊天后写消息失败，原文保留在当前输入框", async () => {
+    const { wrapper, mock } = mountApp();
+    const save = vi.mocked(mock.bridge.save);
+    const persist = save.getMockImplementation()!;
+    save.mockImplementationOnce(persist).mockImplementationOnce(() => {
+      throw new Error("消息写入失败");
+    });
+    const input = wrapper.get<HTMLTextAreaElement>("textarea");
+    await input.setValue("不能丢失的提问");
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    expect(input.element.value).toBe("不能丢失的提问");
+    expect(wrapper.find(".assistant-draft").exists()).toBe(false);
+    expect(wrapper.find(".conversation-row.active .draft-label").exists()).toBe(
+      true,
+    );
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    expect(mock.data.conversations).toHaveLength(1);
+    expect(mock.latest().input.messages.at(-1)?.content).toBe("不能丢失的提问");
+    wrapper.unmount();
+  });
+
+  it("快捷新建保留弹窗输入，关闭后执行；写入失败不切走原草稿", async () => {
+    const { wrapper, mock } = mountApp();
+    await wrapper.get(".new-chat").trigger("click");
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="输入消息"]');
+    await input.setValue("继续编辑");
+    await wrapper.get(".header-menu-button").trigger("click");
+    await wrapper.findAll('[role="menuitem"]')[1]!.trigger("click");
+    const name = wrapper.get<HTMLInputElement>('[role="dialog"] input');
+    await name.setValue("改名中");
+    mock.enter("new-chat");
+    mock.enter("new-chat");
+    await nextTick();
+    expect(name.element.value).toBe("改名中");
+    expect(mock.data.conversations).toHaveLength(1);
+    await wrapper.get('[aria-label="关闭"]').trigger("click");
+    await nextTick();
+    expect(mock.data.conversations).toHaveLength(2);
+    await wrapper.get(".draft-label").trigger("click");
+    vi.mocked(mock.bridge.save).mockImplementationOnce(() => {
+      throw new Error("存储失败");
+    });
+    mock.enter("new-chat");
+    await nextTick();
+    expect(wrapper.text()).toContain("存储失败");
+    expect(input.element.value).toBe("继续编辑");
+    expect(mock.data.conversations).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("侧栏和顶部菜单共用置顶，后台生成完成后打开即清除圆点", async () => {
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "最近", 20), chat("c2", "较早", 10)],
+    });
+    await wrapper.findAll(".conversation-menu-button")[1]!.trigger("click");
+    await wrapper
+      .findAll('[role="menuitem"]')
+      .find((item) => item.text() === "置顶")!
+      .trigger("click");
+    expect(wrapper.get(".conversation-title").text()).toBe("较早");
+    await wrapper.get(".conversation-item").trigger("click");
+    await wrapper.get(".header-menu-button").trigger("click");
+    await wrapper
+      .findAll('[role="menuitem"]')
+      .find((item) => item.text() === "取消置顶")!
+      .trigger("click");
+    expect(wrapper.get(".conversation-title").text()).toBe("最近");
+    await wrapper.get("textarea").setValue("一个问题");
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    mock.enter("new-chat");
+    await nextTick();
+    expect(wrapper.find(".activity-dot").exists()).toBe(true);
+    mock.latest().emit({ type: "done", text: "完成", status: "completed" });
+    await nextTick();
+    await wrapper.get(".unread-dot").trigger("click");
+    expect(wrapper.find(".unread-dot").exists()).toBe(false);
+    expect(wrapper.get(".markdown").text()).toBe("完成");
+    wrapper.unmount();
+  });
+
+  it("↑ 仅在空输入且非组合输入时召回，重新编辑确认后只回填不改历史", async () => {
+    const { wrapper, mock } = mountApp(
+      {
+        conversations: [chat("c", "对话", 10)],
+        messages: [
+          message("a", "c", "第一条\n多行"),
+          message("b", "c", "第二条"),
+        ],
+      },
+      true,
+    );
+    await wrapper.get(".conversation-item").trigger("click");
+    const input = wrapper.get<HTMLTextAreaElement>("textarea");
+    await input.trigger("keydown", { key: "ArrowUp", isComposing: true });
+    await input.trigger("keydown", { key: "ArrowUp", shiftKey: true });
+    expect(input.element.value).toBe("");
+    await input.trigger("keydown", { key: "ArrowUp" });
+    expect(input.element.value).toBe("第二条");
+    await input.setValue("保留草稿");
+    await input.trigger("keydown", { key: "ArrowUp" });
+    const edit = wrapper
+      .findAll(".message.user button")
+      .find((button) => button.text() === "重新编辑")!;
+    await edit.trigger("click");
+    await wrapper.get("[data-confirm-cancel]").trigger("click");
+    expect(input.element.value).toBe("保留草稿");
+    await edit.trigger("click");
+    await wrapper.get(".button.danger-solid").trigger("click");
+    await nextTick();
+    expect(input.element.value).toBe("第一条\n多行");
+    expect(input.element.selectionStart).toBe(input.element.value.length);
+    expect(document.activeElement).toBe(input.element);
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+    expect(mock.data.messages).toHaveLength(2);
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    expect(mock.data.messages.map((m) => m.content)).toEqual([
+      "第一条\n多行",
+      "第二条",
+      "第一条\n多行",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("上翻时增量不抢滚动位置，回到最新后恢复跟随", async () => {
+    const { wrapper, mock } = mountApp();
+    await wrapper.get("textarea").setValue("问题");
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    await nextTick();
+    const area = wrapper.get<HTMLElement>(".chat-scroll");
+    Object.defineProperties(area.element, {
+      scrollHeight: { value: 900, configurable: true },
+      clientHeight: { value: 200 },
+    });
+    area.element.scrollTop = 80;
+    await area.trigger("scroll");
+    mock.latest().emit({ type: "delta", text: "部分" });
+    await flushPromises();
+    expect(area.element.scrollTop).toBe(80);
+    await wrapper.get('[aria-label="回到最新消息"]').trigger("click");
+    expect(area.element.scrollTop).toBe(900);
+    Object.defineProperty(area.element, "scrollHeight", { value: 1000 });
+    mock.latest().emit({ type: "done", text: "完整回复", status: "completed" });
+    await flushPromises();
+    expect(area.element.scrollTop).toBe(1000);
+    expect(wrapper.find(".back-to-latest").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("纯文本复制保留段落、嵌套列表、表格、链接文字和代码缩进", () => {
+    const source =
+      "# 标题\n\n**粗体** [说明](https://example.com) ![图示](https://example.com/a)\n\n3. `x`\n   - y\n\n```js\n  const x = 1;\n```\n\n|A|B|\n|---|---|\n|1|2|";
+    expect(markdownToPlainText(source)).toBe(
+      "标题\n\n粗体 说明 图示\n\n3. x\n  • y\n\n  const x = 1;\n\nA\tB\n1\t2",
+    );
+  });
+
+  it("保留 Markdown 复制，纯文本失败不显示已复制", async () => {
+    const { wrapper, mock } = mountApp();
+    await wrapper.get("textarea").setValue("问题");
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    mock.latest().emit({ type: "done", text: "**回答**", status: "completed" });
+    await nextTick();
+    const plain = wrapper.get('[aria-label="复制纯文本"]');
+    vi.mocked(mock.bridge.copyText).mockRejectedValueOnce(
+      new Error("剪贴板不可用"),
+    );
+    await plain.trigger("click");
+    await flushPromises();
+    expect(plain.text()).toBe("复制纯文本");
+    expect(wrapper.text()).toContain("剪贴板不可用");
+    await plain.trigger("click");
+    await flushPromises();
+    expect(mock.bridge.copyText).toHaveBeenLastCalledWith("回答");
+    expect(plain.text()).toBe("已复制");
+    await wrapper.get('[aria-label="复制回复"]').trigger("click");
+    expect(mock.bridge.copyText).toHaveBeenLastCalledWith("**回答**");
+    wrapper.unmount();
+  });
 
   it("管理入口进入选择态，复选框计数、全选与取消全选", async () => {
     const { wrapper } = mountApp({

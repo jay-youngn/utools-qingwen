@@ -39,6 +39,7 @@ export interface Conversation {
   parameters: Parameters;
   createdAt: number;
   updatedAt: number;
+  pinnedAt?: number;
 }
 /** Values a caller wants applied only when a conversation is actually created. */
 export interface ConversationOverrides {
@@ -104,6 +105,7 @@ export type GenerationEvent =
     }
   | { type: "error"; error: { code: string; message: string } }
   | { type: "cancelled" };
+export type EnterIntent = "focus" | "new-chat";
 export interface Bridge {
   mode: "utools" | "preview";
   load(): Snapshot;
@@ -122,7 +124,7 @@ export interface Bridge {
   cancel(requestId: string): void;
   copyText(text: string): void | Promise<void>;
   openExternal(url: string): void;
-  onEnter(callback: () => void): () => void;
+  onEnter(callback: (intent: EnterIntent) => void): () => void;
   onDataChange(callback: () => void): () => void;
 }
 declare global {

@@ -34,6 +34,7 @@ const FIELDS = {
     "parameters",
     "createdAt",
     "updatedAt",
+    "pinnedAt",
   ],
   message: [
     "id",

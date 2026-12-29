@@ -87,3 +87,70 @@ export function renderMarkdown(text: string): string {
     ADD_ATTR: ["data-copy-code"],
   });
 }
+
+// Read source tokens, not the rendered DOM: code headers contain UI labels.
+export function markdownToPlainText(source: string): string {
+  const lines: string[] = [];
+  const lists: Array<{ next: number | null }> = [];
+  let marker = "";
+  let row: string[] | undefined;
+  for (const token of markdown.parse(source, {})) {
+    switch (token.type) {
+      case "ordered_list_open":
+      case "bullet_list_open":
+        if (lines.length && !lists.length) lines.push("");
+        lists.push({
+          next:
+            token.type === "ordered_list_open"
+              ? Number(token.attrGet("start") ?? 1)
+              : null,
+        });
+        break;
+      case "ordered_list_close":
+      case "bullet_list_close":
+        lists.pop();
+        break;
+      case "list_item_open": {
+        const list = lists.at(-1)!;
+        marker = list.next === null ? "• " : `${list.next++}. `;
+        break;
+      }
+      case "list_item_close":
+        marker = "";
+        break;
+      case "table_open":
+        if (lines.length && !lists.length) lines.push("");
+        break;
+      case "tr_open":
+        row = [];
+        break;
+      case "tr_close":
+        lines.push(row?.join("\t") ?? "");
+        row = undefined;
+        break;
+      case "fence":
+      case "code_block":
+      case "inline": {
+        const text = token.children
+          ? token.children
+              .map((part) =>
+                part.type === "hardbreak" || part.type === "softbreak"
+                  ? "\n"
+                  : part.content,
+              )
+              .join("")
+          : token.content.replace(/\n$/, "");
+        if (row) {
+          row.push(text);
+          break;
+        }
+        if (lines.length && !lists.length) lines.push("");
+        const indent = "  ".repeat(Math.max(0, lists.length - 1));
+        lines.push(indent + marker + text);
+        marker = "";
+        break;
+      }
+    }
+  }
+  return lines.join("\n");
+}
