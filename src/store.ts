@@ -489,6 +489,18 @@ export function createChatStore(bridge: Bridge) {
     persistPending();
     return [...hidden];
   }
+  /** Extend purge deadlines when consecutive deletes merge into one undo window. */
+  function extendPurge(ids: string[], purgeAt: number) {
+    let changed = false;
+    for (const id of ids) {
+      const entry = state.pendingDelete[id];
+      if (!entry || entry.purgeAt >= purgeAt) continue;
+      state.pendingDelete[id] = { ...entry, purgeAt };
+      schedulePurge(id, purgeAt);
+      changed = true;
+    }
+    if (changed) persistPending();
+  }
   /** Restore chats that have not been purged yet; already-purged ids are ignored. */
   function undoDelete(ids: string[]) {
     const restorable = ids.filter((id) => state.pendingDelete[id]);
@@ -815,6 +827,7 @@ export function createChatStore(bridge: Bridge) {
     removeConversation,
     removeAssistant,
     softDeleteConversations,
+    extendPurge,
     undoDelete,
     purgeExpired,
     dispose,

@@ -1643,7 +1643,7 @@ describe("聊天列表批量选择与删除", () => {
     const dialog = wrapper.get('[role="dialog"]');
     expect(dialog.attributes("aria-label")).toBe("删除聊天");
     expect(dialog.text()).toContain(
-      "删除选中的 2 个聊天及所有消息？此操作无法撤销。",
+      "删除选中的 2 个聊天及所有消息？删除后 5 秒内可撤销。",
     );
     expect(
       wrapper.findAll(".confirm-items li").map((item) => item.text()),
@@ -1808,6 +1808,41 @@ describe("聊天列表批量选择与删除", () => {
       wrapper.findAll(".conversation-title").map((item) => item.text()),
     ).toEqual(["旅行计划", "代码评审"]);
     expect(mock.bridge.remove).not.toHaveBeenCalled();
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+  it("连续两批删除合并后，第一批在原 purge 时间点仍可撤销", async () => {
+    vi.useFakeTimers();
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30), chat("c2", "代码评审", 20)],
+      messages: [],
+    });
+    const deleteOne = async (index: number) => {
+      await enterSelect(wrapper);
+      await wrapper.findAll(".conversation-item")[index]!.trigger("click");
+      await nextTick();
+      await wrapper.get(".batch-delete").trigger("click");
+      await nextTick();
+      await wrapper.get(".button.danger-solid").trigger("click");
+      await nextTick();
+    };
+    await deleteOne(0);
+    // 第 4 秒第二批删除：合并 Toast 活到第 9 秒，超过第一批原本的第 8 秒硬删时间
+    vi.advanceTimersByTime(4000);
+    await deleteOne(0);
+    expect(wrapper.get(".undo-toast").text()).toContain("已删除 2 个聊天");
+    vi.advanceTimersByTime(4000);
+    expect(mock.data.conversations).toHaveLength(2);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    expect(wrapper.find(".undo-toast").exists()).toBe(true);
+    await wrapper.get(".undo-action").trigger("click");
+    await nextTick();
+    expect(
+      wrapper.findAll(".conversation-title").map((item) => item.text()),
+    ).toEqual(["旅行计划", "代码评审"]);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(10000);
+    expect(mock.data.conversations).toHaveLength(2);
     wrapper.unmount();
     vi.useRealTimers();
   });

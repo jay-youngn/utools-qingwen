@@ -794,6 +794,43 @@ describe("聊天状态与持久化", () => {
     store.dispose();
     vi.useRealTimers();
   });
+  it("extendPurge 延长合并批次的 purgeAt，且不会复活已 purge 的记录", () => {
+    vi.useFakeTimers();
+    const mock = memoryBridge({
+      conversations: [
+        seedChat("c1", "会话一", 20),
+        seedChat("c2", "会话二", 10),
+      ],
+      messages: [],
+    });
+    const store = createChatStore(mock.bridge);
+    store.softDeleteConversations(["c1"]);
+    vi.advanceTimersByTime(4000);
+    store.softDeleteConversations(["c2"]);
+    store.extendPurge(["c1", "c2"], Date.now() + 8000);
+    vi.advanceTimersByTime(4000);
+    // c1 原本第 8 秒到点，现已延长到第 12 秒
+    expect(mock.data.conversations.map((item) => item.id)).toEqual([
+      "c1",
+      "c2",
+    ]);
+    expect(store.undoDelete(["c1", "c2"])).toEqual(["c1", "c2"]);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    store.dispose();
+
+    const expired = memoryBridge({
+      conversations: [seedChat("c3", "会话三", 30)],
+      messages: [],
+    });
+    const secondStore = createChatStore(expired.bridge);
+    secondStore.softDeleteConversations(["c3"]);
+    vi.advanceTimersByTime(8000);
+    expect(expired.data.conversations).toHaveLength(0);
+    secondStore.extendPurge(["c3"], Date.now() + 8000);
+    expect(Object.keys(secondStore.state.pendingDelete)).toEqual([]);
+    secondStore.dispose();
+    vi.useRealTimers();
+  });
   it("重载与重开都不会让待删除会话复活", () => {
     const mock = memoryBridge({
       conversations: [

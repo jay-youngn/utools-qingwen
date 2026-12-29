@@ -32,6 +32,7 @@ import {
 } from "lucide-vue-next";
 import { bridge } from "./bridge";
 import { createChatStore } from "./store";
+import { PURGE_GRACE, UNDO_WINDOW } from "./pendingDelete";
 import {
   assistantAvatar,
   assistantParameters,
@@ -150,7 +151,6 @@ const confirmState = ref<{
 } | null>(null);
 const selecting = ref(false);
 const selectedIds = ref<string[]>([]);
-const UNDO_WINDOW = 5000;
 const undoToast = ref<{ ids: string[]; serial: number } | null>(null);
 let undoTimer: ReturnType<typeof setTimeout> | undefined;
 let undoSerial = 0;
@@ -329,7 +329,7 @@ function askBatchDelete() {
   );
   askConfirm({
     title: "删除聊天",
-    message: `删除选中的 ${ids.length} 个聊天及所有消息？此操作无法撤销。`,
+    message: `删除选中的 ${ids.length} 个聊天及所有消息？删除后 ${UNDO_WINDOW / 1000} 秒内可撤销。`,
     items: titles,
     run: () => {
       const hidden = store.softDeleteConversations(ids);
@@ -348,6 +348,8 @@ function showUndoToast(ids: string[]) {
     ...ids,
   ];
   undoToast.value = { ids: merged, serial: undoSerial };
+  // Keep the UI undo window strictly inside every merged entry's purgeAt.
+  store.extendPurge(merged, Date.now() + UNDO_WINDOW + PURGE_GRACE);
   undoTimer = setTimeout(() => {
     undoToast.value = null;
   }, UNDO_WINDOW);
