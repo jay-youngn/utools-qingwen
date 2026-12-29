@@ -5,6 +5,27 @@ import { assistant, memoryBridge, provider } from "./helpers";
 
 beforeEach(() => localStorage.clear());
 
+const seedChat = (id: string, title: string, updatedAt: number) => ({
+  id,
+  assistantId: assistant.id,
+  title,
+  systemPrompt: "提示词",
+  providerId: provider.id,
+  modelId: "test-model",
+  parameters: defaultParameters(),
+  createdAt: 1,
+  updatedAt,
+});
+const seedMsg = (id: string, conversationId: string) => ({
+  id,
+  conversationId,
+  turnId: `turn-${id}`,
+  role: "user" as const,
+  content: `内容 ${id}`,
+  status: "completed" as const,
+  createdAt: 1,
+});
+
 describe("聊天状态与持久化", () => {
   it("连续快速回复在重载后仍按提问、回复的顺序排列", () => {
     vi.spyOn(Date, "now").mockReturnValue(100);
@@ -706,5 +727,141 @@ describe("聊天状态与持久化", () => {
     const store = createChatStore(mock.bridge);
     expect(() => store.send("你好")).toThrow("最大 Token 数");
     expect(mock.data.conversations).toHaveLength(0);
+  });
+  it("批量软删立即从列表隐藏且不动数据库，到点才真正删除", () => {
+    vi.useFakeTimers();
+    const mock = memoryBridge({
+      conversations: [
+        seedChat("c1", "会话一", 20),
+        seedChat("c2", "会话二", 10),
+      ],
+      messages: [seedMsg("m1", "c1"), seedMsg("m2", "c2")],
+    });
+    const store = createChatStore(mock.bridge);
+    store.selectConversation("c1");
+    expect(store.softDeleteConversations(["c1", "c2"])).toEqual(["c1", "c2"]);
+    expect(store.state.conversations).toHaveLength(0);
+    expect(store.state.conversationId).toBe("");
+    // 库里记录原样保留，撤销窗口内仍可恢复
+    expect(mock.data.conversations.map((item) => item.id)).toEqual([
+      "c1",
+      "c2",
+    ]);
+    expect(mock.data.messages).toHaveLength(2);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    expect(Object.keys(store.state.pendingDelete).sort()).toEqual(["c1", "c2"]);
+    expect(localStorage.getItem("qingwen:pending-delete")).toContain("c1");
+    vi.advanceTimersByTime(7999);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(mock.data.conversations).toHaveLength(0);
+    expect(mock.data.messages).toHaveLength(0);
+    expect(store.state.pendingDelete).toEqual({});
+    expect(localStorage.getItem("qingwen:pending-delete")).toBeNull();
+    store.dispose();
+    vi.useRealTimers();
+  });
+  it("撤销恢复未 purge 的会话，已 purge 的 id 被忽略", () => {
+    vi.useFakeTimers();
+    const mock = memoryBridge({
+      conversations: [
+        seedChat("c1", "会话一", 20),
+        seedChat("c2", "会话二", 10),
+      ],
+      messages: [seedMsg("m1", "c1")],
+    });
+    const store = createChatStore(mock.bridge);
+    store.softDeleteConversations(["c1", "c2"]);
+    vi.advanceTimersByTime(8000);
+    expect(store.state.pendingDelete).toEqual({});
+    // 已经落库删除，撤销无能为力
+    expect(store.undoDelete(["c1", "c2"])).toEqual([]);
+    expect(store.state.conversations).toHaveLength(0);
+
+    const second = memoryBridge({
+      conversations: [seedChat("c3", "会话三", 30)],
+      messages: [seedMsg("m3", "c3")],
+    });
+    const reopened = createChatStore(second.bridge);
+    reopened.softDeleteConversations(["c3"]);
+    expect(reopened.undoDelete(["c3", "missing"])).toEqual(["c3"]);
+    expect(reopened.state.conversations.map((item) => item.id)).toEqual(["c3"]);
+    expect(second.bridge.remove).not.toHaveBeenCalled();
+    // 撤销后重新读回消息，列表恢复可继续对话
+    expect(reopened.state.messages.map((item) => item.id)).toEqual(["m3"]);
+    expect(reopened.state.pendingDelete).toEqual({});
+    reopened.dispose();
+    store.dispose();
+    vi.useRealTimers();
+  });
+  it("重载与重开都不会让待删除会话复活", () => {
+    const mock = memoryBridge({
+      conversations: [
+        seedChat("c1", "会话一", 20),
+        seedChat("c2", "会话二", 10),
+      ],
+      messages: [],
+    });
+    const store = createChatStore(mock.bridge);
+    store.softDeleteConversations(["c1"]);
+    // 云同步拉取随时会触发 reload
+    store.reload();
+    expect(store.state.conversations.map((item) => item.id)).toEqual(["c2"]);
+    store.dispose();
+    const reopened = createChatStore(mock.bridge);
+    expect(reopened.state.conversations.map((item) => item.id)).toEqual(["c2"]);
+    expect(Object.keys(reopened.state.pendingDelete)).toEqual(["c1"]);
+    reopened.dispose();
+  });
+  it("purge 失败保留条目，下次重载重试", () => {
+    const mock = memoryBridge({
+      conversations: [seedChat("c1", "会话一", 20)],
+      messages: [],
+    });
+    const store = createChatStore(mock.bridge);
+    store.softDeleteConversations(["c1"]);
+    // 把 purgeAt 推到过去，模拟到点
+    store.state.pendingDelete["c1"]!.purgeAt = Date.now() - 1;
+    vi.mocked(mock.bridge.removeConversationMessages).mockImplementationOnce(
+      () => {
+        throw new Error("数据库暂时不可用");
+      },
+    );
+    expect(store.purgeExpired()).toEqual([]);
+    expect(Object.keys(store.state.pendingDelete)).toEqual(["c1"]);
+    expect(store.state.error).toContain("数据库暂时不可用");
+    expect(mock.data.conversations).toHaveLength(1);
+    store.dispose();
+  });
+  it("删除助手时立即硬删其待删除会话，不留给 purge", () => {
+    const second = { ...assistant, id: "assistant-2", name: "第二助手" };
+    const mock = memoryBridge({
+      assistants: [assistant, second],
+      conversations: [
+        seedChat("c1", "会话一", 20),
+        { ...seedChat("c2", "会话二", 10), assistantId: second.id },
+      ],
+      messages: [seedMsg("m1", "c1"), seedMsg("m2", "c2")],
+    });
+    const store = createChatStore(mock.bridge);
+    store.softDeleteConversations(["c1"]);
+    expect(mock.data.conversations).toHaveLength(2);
+    store.removeAssistant(assistant.id);
+    expect(mock.data.conversations.map((item) => item.id)).toEqual(["c2"]);
+    expect(mock.data.messages.map((item) => item.id)).toEqual(["m2"]);
+    expect(store.state.pendingDelete).toEqual({});
+    expect(localStorage.getItem("qingwen:pending-delete")).toBeNull();
+    store.dispose();
+  });
+  it("生成中的会话不进入待删除", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    store.send("问题");
+    const chatId = store.state.conversationId;
+    expect(store.state.active[chatId]).toBeTruthy();
+    expect(store.softDeleteConversations([chatId])).toEqual([]);
+    expect(store.state.conversations).toHaveLength(1);
+    expect(store.state.pendingDelete).toEqual({});
+    store.dispose();
   });
 });

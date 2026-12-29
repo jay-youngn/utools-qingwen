@@ -145,8 +145,31 @@ const confirmState = ref<{
   title: string;
   message: string;
   confirmLabel: string;
+  items?: string[];
   run: () => void;
 } | null>(null);
+const selecting = ref(false);
+const selectedIds = ref<string[]>([]);
+const UNDO_WINDOW = 5000;
+const undoToast = ref<{ ids: string[]; serial: number } | null>(null);
+let undoTimer: ReturnType<typeof setTimeout> | undefined;
+let undoSerial = 0;
+const isGenerating = (id: string) => Boolean(state.active[id]);
+const isSelected = (id: string) => selectedIds.value.includes(id);
+const selectableChats = computed(() =>
+  chats.value.filter((item) => !isGenerating(item.id)),
+);
+const selectedCount = computed(
+  () =>
+    selectedIds.value.filter((id) =>
+      selectableChats.value.some((item) => item.id === id),
+    ).length,
+);
+const allSelected = computed(
+  () =>
+    selectableChats.value.length > 0 &&
+    selectedCount.value === selectableChats.value.length,
+);
 const sidebarOpen = ref(false);
 const input = ref<HTMLTextAreaElement>();
 const scrollArea = ref<HTMLElement>();
@@ -193,6 +216,8 @@ const draftOwners = computed(
     new Set([
       ...state.conversations.map((item) => item.id),
       ...state.assistants.map((item) => `assistant-${item.id}`),
+      // Soft-deleted chats keep their draft until the purge actually removes them.
+      ...Object.keys(state.pendingDelete),
     ]),
 );
 watch(draftOwners, (owners) => {
@@ -251,6 +276,7 @@ function askConfirm(next: {
   title: string;
   message: string;
   confirmLabel?: string;
+  items?: string[];
   run: () => void;
 }) {
   closeMenu();
@@ -271,6 +297,68 @@ function removeConversation(id: string) {
       store.removeConversation(id);
       delete drafts[id];
     },
+  });
+}
+function enterSelect() {
+  closeMenu();
+  selecting.value = true;
+  selectedIds.value = [];
+}
+function exitSelect() {
+  selecting.value = false;
+  selectedIds.value = [];
+}
+function toggleSelect(id: string) {
+  if (isGenerating(id)) return;
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((item) => item !== id)
+    : [...selectedIds.value, id];
+}
+function toggleSelectAll() {
+  selectedIds.value = allSelected.value
+    ? []
+    : selectableChats.value.map((item) => item.id);
+}
+function askBatchDelete() {
+  const ids = selectedIds.value.filter((id) =>
+    selectableChats.value.some((item) => item.id === id),
+  );
+  if (!ids.length) return;
+  const titles = ids.map(
+    (id) => state.conversations.find((item) => item.id === id)?.title || "",
+  );
+  askConfirm({
+    title: "删除聊天",
+    message: `删除选中的 ${ids.length} 个聊天及所有消息？此操作无法撤销。`,
+    items: titles,
+    run: () => {
+      const hidden = store.softDeleteConversations(ids);
+      exitSelect();
+      if (hidden.length) showUndoToast(hidden);
+    },
+  });
+}
+function showUndoToast(ids: string[]) {
+  clearTimeout(undoTimer);
+  undoSerial += 1;
+  // A second batch while the first Toast is alive must not silently drop the
+  // earlier undo: merge both batches and restart the window.
+  const merged = [
+    ...(undoToast.value?.ids.filter((id) => !ids.includes(id)) ?? []),
+    ...ids,
+  ];
+  undoToast.value = { ids: merged, serial: undoSerial };
+  undoTimer = setTimeout(() => {
+    undoToast.value = null;
+  }, UNDO_WINDOW);
+}
+function undoDelete() {
+  const pending = undoToast.value;
+  if (!pending) return;
+  clearTimeout(undoTimer);
+  undoToast.value = null;
+  act(() => {
+    store.undoDelete(pending.ids);
   });
 }
 async function loadOlder() {
@@ -423,6 +511,7 @@ watch(
   () => state.assistantId,
   () => {
     searchQuery.value = "";
+    exitSelect();
   },
 );
 watch(draft, async () => {
@@ -520,6 +609,12 @@ function onMenuKeydown(event: KeyboardEvent) {
 function onMenuDismiss() {
   closeMenu();
 }
+function onSelectKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || !selecting.value) return;
+  if (modal.value || confirmState.value) return;
+  event.preventDefault();
+  exitSelect();
+}
 let unsubscribeEnter: (() => void) | undefined,
   unsubscribeData: (() => void) | undefined;
 onMounted(() => {
@@ -527,6 +622,7 @@ onMounted(() => {
   unsubscribeData = bridge.onDataChange(store.reload);
   document.addEventListener("pointerdown", onMenuPointerDown, true);
   window.addEventListener("keydown", onMenuKeydown);
+  window.addEventListener("keydown", onSelectKeydown);
   window.addEventListener("scroll", onMenuDismiss, true);
   window.addEventListener("resize", onMenuDismiss);
   input.value?.focus();
@@ -536,10 +632,16 @@ onBeforeUnmount(() => {
   unsubscribeData?.();
   document.removeEventListener("pointerdown", onMenuPointerDown, true);
   window.removeEventListener("keydown", onMenuKeydown);
+  window.removeEventListener("keydown", onSelectKeydown);
   window.removeEventListener("scroll", onMenuDismiss, true);
   window.removeEventListener("resize", onMenuDismiss);
   clearTimeout(toastTimer);
+  clearTimeout(undoTimer);
   clearTimeout(searchTimer);
+  // Timers die with the window; flush what already expired and let the next
+  // startup finish the rest from the persisted map.
+  store.purgeExpired();
+  store.dispose();
   saveDrafts();
 });
 </script>
@@ -591,13 +693,41 @@ onBeforeUnmount(() => {
           <X :size="12" />
         </button>
       </div>
-      <div class="list-heading"><span>最近聊天</span></div>
+      <div class="list-heading">
+        <template v-if="selecting">
+          <span class="list-heading-count">已选 {{ selectedCount }} 项</span>
+          <button
+            type="button"
+            class="text-button"
+            :disabled="!selectableChats.length"
+            @click="toggleSelectAll"
+          >
+            {{ allSelected ? "取消全选" : "全选" }}
+          </button>
+        </template>
+        <template v-else>
+          <span>最近聊天</span>
+          <button
+            type="button"
+            class="text-button"
+            :disabled="!chats.length"
+            @click="enterSelect"
+          >
+            管理
+          </button>
+        </template>
+      </div>
       <nav class="conversation-list" aria-label="聊天列表">
         <div
           v-for="conversation in chats"
           :key="conversation.id"
           class="conversation-row"
-          :class="{ active: conversation.id === state.conversationId }"
+          :class="{
+            active: conversation.id === state.conversationId,
+            'is-selecting': selecting,
+            'is-checked': selecting && isSelected(conversation.id),
+            'is-disabled': selecting && isGenerating(conversation.id),
+          }"
         >
           <button
             class="conversation-item"
@@ -605,8 +735,26 @@ onBeforeUnmount(() => {
               active: conversation.id === state.conversationId,
               'with-snippet': snippetFor(conversation.id),
             }"
-            @click="selectChat(conversation.id)"
+            :role="selecting ? 'checkbox' : undefined"
+            :aria-checked="selecting ? isSelected(conversation.id) : undefined"
+            :aria-disabled="selecting && isGenerating(conversation.id)"
+            @click="
+              selecting
+                ? toggleSelect(conversation.id)
+                : selectChat(conversation.id)
+            "
           >
+            <span
+              v-if="selecting"
+              class="select-checkbox"
+              :class="{
+                checked: isSelected(conversation.id),
+                disabled: isGenerating(conversation.id),
+              }"
+              aria-hidden="true"
+            >
+              <Check v-if="isSelected(conversation.id)" :size="11" />
+            </span>
             <span class="conversation-text">
               <span class="conversation-title">{{ conversation.title }}</span>
               <span
@@ -618,6 +766,7 @@ onBeforeUnmount(() => {
             <i v-if="state.active[conversation.id]" class="activity-dot" />
           </button>
           <button
+            v-if="!selecting"
             class="conversation-menu-button"
             :aria-label="`打开聊天操作：${conversation.title}`"
             aria-haspopup="menu"
@@ -637,7 +786,20 @@ onBeforeUnmount(() => {
           </p>
         </div>
       </nav>
-      <div class="sidebar-bottom">
+      <div v-if="selecting" class="batch-bar">
+        <button type="button" class="batch-cancel" @click="exitSelect">
+          取消
+        </button>
+        <button
+          type="button"
+          class="batch-delete"
+          :disabled="!selectedCount"
+          @click="askBatchDelete"
+        >
+          <Trash2 :size="14" />删除 {{ selectedCount }} 个
+        </button>
+      </div>
+      <div v-else class="sidebar-bottom">
         <button class="sidebar-action" @click="openManager()">
           <List :size="15" />管理助手</button
         ><button class="sidebar-action" @click="modal = 'providers'">
@@ -952,8 +1114,38 @@ onBeforeUnmount(() => {
       :confirm-label="confirmState.confirmLabel"
       @close="confirmState = null"
       @confirm="runConfirm"
-    />
-    <div v-if="toast" class="toast" role="status">
+    >
+      <ul v-if="confirmState.items?.length" class="confirm-items">
+        <li v-for="title in confirmState.items" :key="title">{{ title }}</li>
+      </ul>
+    </ConfirmDialog>
+    <div
+      v-if="undoToast"
+      :key="undoToast.serial"
+      class="toast undo-toast"
+      role="status"
+    >
+      <svg
+        class="undo-ring"
+        width="16"
+        height="16"
+        viewBox="0 0 16 16"
+        aria-hidden="true"
+      >
+        <circle class="undo-ring-track" cx="8" cy="8" r="7" />
+        <circle class="undo-ring-progress" cx="8" cy="8" r="7" />
+      </svg>
+      <span>已删除 {{ undoToast.ids.length }} 个聊天</span>
+      <button type="button" class="undo-action" @click="undoDelete">
+        撤销
+      </button>
+    </div>
+    <div
+      v-if="toast"
+      class="toast"
+      :class="{ 'above-undo': undoToast }"
+      role="status"
+    >
       <Check :size="15" />{{ toast }}
     </div>
   </div>

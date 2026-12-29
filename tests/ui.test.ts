@@ -1475,3 +1475,340 @@ describe("自定义助手下拉与管理面板", () => {
     wrapper.unmount();
   });
 });
+
+describe("聊天列表批量选择与删除", () => {
+  const chat = (id: string, title: string, updatedAt: number) => ({
+    id,
+    assistantId: assistant.id,
+    title,
+    systemPrompt: "提示词",
+    providerId: provider.id,
+    modelId: "test-model",
+    parameters: defaultParameters(),
+    createdAt: 1,
+    updatedAt,
+  });
+  const message = (id: string, conversationId: string, content: string) => ({
+    id,
+    conversationId,
+    turnId: `turn-${id}`,
+    role: "user" as const,
+    content,
+    status: "completed" as const,
+    createdAt: 1,
+  });
+  function mountApp(
+    seed: Parameters<typeof memoryBridge>[0] = {},
+    attach = false,
+  ) {
+    const mock = memoryBridge(seed);
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "loadMessages").mockImplementation(
+      mock.bridge.loadMessages,
+    );
+    vi.spyOn(bridge, "searchMessages").mockImplementation(
+      mock.bridge.searchMessages,
+    );
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    vi.spyOn(bridge, "remove").mockImplementation(mock.bridge.remove);
+    vi.spyOn(bridge, "removeConversationMessages").mockImplementation(
+      mock.bridge.removeConversationMessages,
+    );
+    vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
+    const wrapper = mount(App, attach ? { attachTo: document.body } : {});
+    return { wrapper, mock };
+  }
+  const enterSelect = async (wrapper: ReturnType<typeof mount>) => {
+    await wrapper
+      .findAll(".list-heading button")
+      .find((button) => button.text() === "管理")!
+      .trigger("click");
+    await nextTick();
+  };
+
+  it("管理入口进入选择态，复选框计数、全选与取消全选", async () => {
+    const { wrapper } = mountApp({
+      conversations: [
+        chat("c1", "旅行计划", 30),
+        chat("c2", "代码评审", 20),
+        chat("c3", "周报", 10),
+      ],
+      messages: [],
+    });
+    expect(wrapper.get(".list-heading").text()).toContain("最近聊天");
+    expect(wrapper.find(".conversation-menu-button").exists()).toBe(true);
+    await enterSelect(wrapper);
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 0 项");
+    // 选择态隐藏单条菜单，避免与多选冲突
+    expect(wrapper.find(".conversation-menu-button").exists()).toBe(false);
+    expect(wrapper.find(".sidebar-bottom").exists()).toBe(false);
+    expect(wrapper.find(".batch-bar").exists()).toBe(true);
+    expect(
+      wrapper.get<HTMLButtonElement>(".batch-delete").element.disabled,
+    ).toBe(true);
+    expect(wrapper.get(".batch-delete").text()).toContain("删除 0 个");
+
+    const rows = wrapper.findAll(".conversation-row");
+    await rows[0]!.get(".conversation-item").trigger("click");
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 1 项");
+    expect(rows[0]!.classes()).toContain("is-checked");
+    expect(wrapper.get(".batch-delete").text()).toContain("删除 1 个");
+    // 选择态点击行不再切换会话
+    expect(wrapper.find(".conversation-row.active").exists()).toBe(false);
+
+    await wrapper
+      .findAll(".list-heading button")
+      .find((button) => button.text() === "全选")!
+      .trigger("click");
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 3 项");
+    await wrapper
+      .findAll(".list-heading button")
+      .find((button) => button.text() === "取消全选")!
+      .trigger("click");
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 0 项");
+
+    await wrapper.get(".batch-cancel").trigger("click");
+    await nextTick();
+    expect(wrapper.find(".batch-bar").exists()).toBe(false);
+    expect(wrapper.get(".list-heading").text()).toContain("最近聊天");
+    wrapper.unmount();
+  });
+
+  it("Esc 退出选择态并清空已选", async () => {
+    const { wrapper } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30), chat("c2", "代码评审", 20)],
+      messages: [],
+    });
+    await enterSelect(wrapper);
+    await wrapper.findAll(".conversation-item")[0]!.trigger("click");
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 1 项");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(wrapper.find(".batch-bar").exists()).toBe(false);
+    await enterSelect(wrapper);
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 0 项");
+    wrapper.unmount();
+  });
+
+  it("生成中的会话禁选，其余可选", async () => {
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30), chat("c2", "代码评审", 20)],
+      messages: [],
+    });
+    await wrapper.findAll(".conversation-item")[0]!.trigger("click");
+    await nextTick();
+    await wrapper.get('[aria-label="输入消息"]').setValue("问题");
+    await wrapper.get('[aria-label="发送消息"]').trigger("click");
+    await nextTick();
+    expect(mock.bridge.start).toHaveBeenCalled();
+    await enterSelect(wrapper);
+    const rows = wrapper.findAll(".conversation-row");
+    const generating = rows.find((row) => row.text() === "旅行计划")!;
+    expect(generating.classes()).toContain("is-disabled");
+    expect(generating.get(".select-checkbox").classes()).toContain("disabled");
+    await generating.get(".conversation-item").trigger("click");
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 0 项");
+    // 全选跳过生成中的会话
+    await wrapper
+      .findAll(".list-heading button")
+      .find((button) => button.text() === "全选")!
+      .trigger("click");
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 1 项");
+    expect(wrapper.get(".batch-delete").text()).toContain("删除 1 个");
+    wrapper.unmount();
+  });
+
+  it("确认弹窗列出待删除标题，确认后立即隐藏并提供撤销", async () => {
+    vi.useFakeTimers();
+    const { wrapper, mock } = mountApp(
+      {
+        conversations: [chat("c1", "旅行计划", 30), chat("c2", "代码评审", 20)],
+        messages: [message("m1", "c1", "想去杭州看西湖")],
+      },
+      true,
+    );
+    await enterSelect(wrapper);
+    const rows = wrapper.findAll(".conversation-row");
+    await rows[0]!.get(".conversation-item").trigger("click");
+    await rows[1]!.get(".conversation-item").trigger("click");
+    await nextTick();
+    await wrapper.get(".batch-delete").trigger("click");
+    await nextTick();
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.attributes("aria-label")).toBe("删除聊天");
+    expect(dialog.text()).toContain(
+      "删除选中的 2 个聊天及所有消息？此操作无法撤销。",
+    );
+    expect(
+      wrapper.findAll(".confirm-items li").map((item) => item.text()),
+    ).toEqual(["旅行计划", "代码评审"]);
+    await wrapper.get(".button.danger-solid").trigger("click");
+    await nextTick();
+
+    // 立即软删：列表清空、退出选择态、库记录原样保留
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
+    expect(wrapper.find(".batch-bar").exists()).toBe(false);
+    expect(mock.data.conversations).toHaveLength(2);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    expect(wrapper.get(".undo-toast").text()).toContain("已删除 2 个聊天");
+    expect(wrapper.find(".undo-ring-progress").exists()).toBe(true);
+    expect(wrapper.find(".undo-ring-track").exists()).toBe(true);
+
+    // Toast 5 秒后消失，撤销入口随之关闭
+    vi.advanceTimersByTime(4999);
+    await nextTick();
+    expect(wrapper.find(".undo-toast").exists()).toBe(true);
+    vi.advanceTimersByTime(1);
+    await nextTick();
+    expect(wrapper.find(".undo-toast").exists()).toBe(false);
+    // purge 8 秒才落库
+    vi.advanceTimersByTime(2999);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(mock.data.conversations).toHaveLength(0);
+    expect(mock.data.messages).toHaveLength(0);
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
+  it("Toast 存活期内撤销恢复会话且不触发删除", async () => {
+    vi.useFakeTimers();
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30), chat("c2", "代码评审", 20)],
+      messages: [message("m1", "c1", "想去杭州看西湖")],
+    });
+    await enterSelect(wrapper);
+    await wrapper.findAll(".conversation-item")[0]!.trigger("click");
+    await nextTick();
+    await wrapper.get(".batch-delete").trigger("click");
+    await nextTick();
+    await wrapper.get(".button.danger-solid").trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(1);
+    await wrapper.get(".undo-action").trigger("click");
+    await nextTick();
+    expect(wrapper.find(".undo-toast").exists()).toBe(false);
+    expect(
+      wrapper.findAll(".conversation-title").map((item) => item.text()),
+    ).toEqual(["旅行计划", "代码评审"]);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    expect(mock.data.conversations).toHaveLength(2);
+    vi.advanceTimersByTime(10000);
+    expect(mock.data.conversations).toHaveLength(2);
+    // 撤销只恢复列表，不自动切回被删会话
+    expect(wrapper.get(".chat-heading h1").text()).toBe("新聊天");
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
+  it("软删保留草稿，purge 后才清理", async () => {
+    vi.useFakeTimers();
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30)],
+      messages: [],
+    });
+    await wrapper.findAll(".conversation-item")[0]!.trigger("click");
+    await nextTick();
+    await wrapper.get('[aria-label="输入消息"]').setValue("未发送的草稿");
+    vi.advanceTimersByTime(250);
+    await nextTick();
+    await enterSelect(wrapper);
+    await wrapper.findAll(".conversation-item")[0]!.trigger("click");
+    await nextTick();
+    await wrapper.get(".batch-delete").trigger("click");
+    await nextTick();
+    await wrapper.get(".button.danger-solid").trigger("click");
+    await nextTick();
+    // 软删不清理草稿
+    expect(localStorage.getItem("qingwen:drafts")).toContain("未发送的草稿");
+    vi.advanceTimersByTime(8000);
+    await nextTick();
+    expect(mock.data.conversations).toHaveLength(0);
+    // 草稿写盘有 250ms 防抖
+    vi.advanceTimersByTime(250);
+    await nextTick();
+    expect(localStorage.getItem("qingwen:drafts")).toBeNull();
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
+  it("单条菜单删除仍是立即硬删，不走待删除", async () => {
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30)],
+      messages: [message("m1", "c1", "想去杭州看西湖")],
+    });
+    await wrapper.get(".conversation-menu-button").trigger("click");
+    await wrapper
+      .findAll('[role="menuitem"]')
+      .find((item) => item.text().includes("删除会话"))!
+      .trigger("click");
+    await nextTick();
+    await nextTick();
+    await wrapper.get(".button.danger-solid").trigger("click");
+    await nextTick();
+    expect(mock.data.conversations).toHaveLength(0);
+    expect(wrapper.find(".undo-toast").exists()).toBe(false);
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("选择态下搜索只覆盖可见会话", async () => {
+    vi.useFakeTimers();
+    const { wrapper } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30), chat("c2", "代码评审", 20)],
+      messages: [message("m1", "c1", "想去杭州看西湖")],
+    });
+    await enterSelect(wrapper);
+    await wrapper.get('input[aria-label="搜索聊天"]').setValue("西湖");
+    vi.advanceTimersByTime(150);
+    await nextTick();
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(1);
+    await wrapper
+      .findAll(".list-heading button")
+      .find((button) => button.text() === "全选")!
+      .trigger("click");
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 1 项");
+    await wrapper.get('[aria-label="清除搜索"]').trigger("click");
+    vi.advanceTimersByTime(150);
+    await nextTick();
+    expect(wrapper.get(".list-heading-count").text()).toBe("已选 1 项");
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+  it("连续两批删除合并到同一个撤销 Toast", async () => {
+    vi.useFakeTimers();
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30), chat("c2", "代码评审", 20)],
+      messages: [],
+    });
+    const deleteOne = async (index: number) => {
+      await enterSelect(wrapper);
+      await wrapper.findAll(".conversation-item")[index]!.trigger("click");
+      await nextTick();
+      await wrapper.get(".batch-delete").trigger("click");
+      await nextTick();
+      await wrapper.get(".button.danger-solid").trigger("click");
+      await nextTick();
+    };
+    await deleteOne(0);
+    expect(wrapper.get(".undo-toast").text()).toContain("已删除 1 个聊天");
+    await deleteOne(0);
+    expect(wrapper.get(".undo-toast").text()).toContain("已删除 2 个聊天");
+    expect(wrapper.findAll(".conversation-row")).toHaveLength(0);
+    await wrapper.get(".undo-action").trigger("click");
+    await nextTick();
+    expect(
+      wrapper.findAll(".conversation-title").map((item) => item.text()),
+    ).toEqual(["旅行计划", "代码评审"]);
+    expect(mock.bridge.remove).not.toHaveBeenCalled();
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+});

@@ -306,11 +306,16 @@ svg {
 }
 .list-heading {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   padding: 8px 2px 0;
   font-size: var(--font-xs);
   font-weight: 500;
   color: var(--text-tertiary);
+}
+.list-heading-count {
+  font-size: var(--font-sm);
+  color: var(--text-primary);
 }
 .chat-search {
   position: relative;
@@ -440,6 +445,125 @@ svg {
 .conversation-menu-button:hover {
   background: var(--brand-100);
   color: var(--brand-700);
+}
+/* ---------- 批量选择态 ---------- */
+.conversation-row.is-selecting .conversation-item {
+  padding-right: 10px;
+  gap: 8px;
+}
+.conversation-row.is-selecting.active {
+  background: none;
+}
+.conversation-row.is-selecting.active::before {
+  content: none;
+}
+.conversation-row.is-checked {
+  background: var(--brand-50);
+}
+.conversation-row.is-checked .conversation-item,
+.conversation-row.is-checked .conversation-title {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.conversation-row.is-disabled .conversation-item,
+.conversation-row.is-disabled .conversation-title {
+  color: var(--text-placeholder);
+}
+.conversation-row.is-selecting:hover {
+  background: var(--bg-hover);
+}
+.conversation-row.is-selecting.is-checked:hover {
+  background: var(--brand-50);
+}
+.conversation-row.is-disabled:hover {
+  background: none;
+}
+.select-checkbox {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  color: var(--text-on-brand);
+}
+.select-checkbox.checked {
+  border-color: var(--brand-solid);
+  background: var(--brand-solid);
+}
+.select-checkbox.disabled {
+  border-color: var(--border-default);
+  background: var(--bg-subtle);
+}
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+}
+.batch-cancel {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.batch-cancel:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.batch-delete {
+  flex: 1;
+  height: 28px;
+  gap: 6px;
+  border-radius: var(--radius-md);
+  background: var(--danger-fill);
+  color: var(--text-on-brand);
+  font-size: var(--font-sm);
+  font-weight: 500;
+}
+.batch-delete:hover:not(:disabled) {
+  background: var(--danger-fill-hover);
+}
+.batch-delete:disabled {
+  opacity: 1;
+  background: var(--bg-subtle);
+  color: var(--text-placeholder);
+}
+.confirm-items {
+  margin: 12px 0 0;
+  padding: 6px;
+  max-height: 180px;
+  overflow: auto;
+  list-style: none;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+}
+.confirm-items li {
+  position: relative;
+  padding: 5px 8px 5px 20px;
+  font-size: var(--font-ui);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.confirm-items li::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
 }
 .conversation-menu {
   position: fixed;
@@ -1907,6 +2031,49 @@ svg {
   align-items: center;
   gap: 8px;
 }
+.toast.above-undo {
+  bottom: 68px;
+}
+.undo-toast {
+  gap: 8px;
+}
+/* 16px / 2px：(16 - 2) / 2 = 7 落在整像素上，1x 屏描边不发虚。 */
+.undo-ring {
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+}
+.undo-ring circle {
+  fill: none;
+  stroke-width: 2;
+}
+.undo-ring-track {
+  stroke: var(--toast-ring-track);
+}
+.undo-ring-progress {
+  stroke: var(--toast-ring-progress);
+  stroke-linecap: round;
+  /* 起点 12 点，弧尾逆时针消耗；周长 2π×7 ≈ 43.98。 */
+  stroke-dasharray: 43.98;
+  stroke-dashoffset: 0;
+  animation: undo-ring-countdown 5s linear forwards;
+}
+@keyframes undo-ring-countdown {
+  to {
+    stroke-dashoffset: 43.98;
+  }
+}
+.undo-action {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  color: var(--toast-action);
+}
+.undo-action:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .mobile-only {
   display: none;
 }
@@ -2075,5 +2242,10 @@ svg {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+  /* 倒计时环承载「还剩多久可撤销」的信息，不是装饰动效：保留它，
+     否则 Toast 会在环静止的情况下消失，用户读不出剩余时间。 */
+  .undo-ring-progress {
+    animation: undo-ring-countdown 5s linear forwards !important;
   }
 }

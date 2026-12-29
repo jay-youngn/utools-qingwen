@@ -59,6 +59,11 @@
   --option-selected: #dcede4;
   --option-hover: #f1f4f1;
 
+  /* Toast 倒计时环（Toast 底色是 --text-primary，亮色主题下为深底） */
+  --toast-ring-track: #4a514d;
+  --toast-ring-progress: #b6d3c2;
+  --toast-action: #b6d3c2;
+
   /* 代码块（亮暗主题都使用深色代码底） */
   --code-bg: #1e2420;
   --code-header: #262d28;
@@ -145,6 +150,11 @@
 
   --option-selected: #1e3a2d;
   --option-hover: #232a26;
+
+  /* 暗色主题下 Toast 底色反转为浅底，环与操作文字改用深色 */
+  --toast-ring-track: #b4bdb6;
+  --toast-ring-progress: #1f6f4f;
+  --toast-action: #1f6f4f;
 
   --code-bg: #101412;
   --code-header: #1a201c;

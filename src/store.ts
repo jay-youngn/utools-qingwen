@@ -1,6 +1,12 @@
 import { reactive } from "vue";
 import { readLastAssistantId, writeLastAssistantId } from "./preferences";
 import {
+  PURGE_DELAY,
+  readPendingDelete,
+  writePendingDelete,
+} from "./pendingDelete";
+import type { PendingDeleteMap } from "./pendingDelete";
+import {
   assistantParameters,
   contextMessages,
   createConversation,
@@ -22,6 +28,7 @@ import type {
   Provider,
   RecordKind,
   RecordValue,
+  Snapshot,
 } from "./types";
 
 export function createChatStore(bridge: Bridge) {
@@ -43,7 +50,31 @@ export function createChatStore(bridge: Bridge) {
       { requestId: string; messageId: string; providerId: string }
     >,
     unsaved: {} as Record<string, { kind: RecordKind; value: RecordValue }>,
+    /** 软删后等待硬删的会话；库中记录仍在，只是从列表隐藏。 */
+    pendingDelete: readPendingDelete() as PendingDeleteMap,
   });
+  const purgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function persistPending() {
+    writePendingDelete(JSON.parse(JSON.stringify(state.pendingDelete)));
+  }
+  function cancelPurgeTimer(id: string) {
+    const timer = purgeTimers.get(id);
+    if (timer) clearTimeout(timer);
+    purgeTimers.delete(id);
+  }
+  function schedulePurge(id: string, purgeAt: number) {
+    cancelPurgeTimer(id);
+    purgeTimers.set(
+      id,
+      setTimeout(
+        () => {
+          purgeTimers.delete(id);
+          purgeExpired();
+        },
+        Math.max(0, purgeAt - Date.now()),
+      ),
+    );
+  }
   function report(error: unknown) {
     state.error = error instanceof Error ? error.message : String(error);
   }
@@ -121,6 +152,8 @@ export function createChatStore(bridge: Bridge) {
       }
       const activeIds = new Set(Object.keys(state.active));
       const pendingIds = new Set(Object.keys(state.unsaved));
+      // Soft-deleted chats stay in the database until purge; never let a reload resurrect them.
+      const hiddenIds = new Set(Object.keys(state.pendingDelete));
       const merge = <T extends { id: string }>(
         incoming: T[],
         current: T[],
@@ -137,8 +170,8 @@ export function createChatStore(bridge: Bridge) {
       state.providers = snapshot.providers;
       state.assistants = snapshot.assistants;
       state.conversations = merge(
-        snapshot.conversations,
-        state.conversations,
+        snapshot.conversations.filter((item) => !hiddenIds.has(item.id)),
+        state.conversations.filter((item) => !hiddenIds.has(item.id)),
         (c) => activeIds.has(c.id) || pendingIds.has(c.id),
       );
       const stillExists = new Set(state.conversations.map((item) => item.id));
@@ -172,6 +205,8 @@ export function createChatStore(bridge: Bridge) {
       state.fatalError = false;
       state.error = "";
       if (!initialized) initialized = true;
+      // Pending entries survive restarts: re-arm their timers and hard-delete the expired ones.
+      purgeExpired();
     } catch (error) {
       report(error);
       state.fatalError = true;
@@ -418,9 +453,97 @@ export function createChatStore(bridge: Bridge) {
       (item) => item.assistantId === id,
     ))
       removeConversation(chat.id);
+    // Soft-deleted chats are no longer in state.conversations; delete them now
+    // instead of leaving them waiting for a purge that would outlive the assistant.
+    for (const [pendingId, entry] of Object.entries(state.pendingDelete)) {
+      if (entry.assistantId !== id) continue;
+      cancelPurgeTimer(pendingId);
+      removeConversation(pendingId);
+      delete state.pendingDelete[pendingId];
+    }
+    persistPending();
     bridge.remove("assistant", id);
     state.assistants = state.assistants.filter((item) => item.id !== id);
     if (state.assistantId === id) selectAssistant(state.assistants[0]!.id);
+  }
+  /** Hide chats immediately and schedule the real delete; the database stays untouched. */
+  function softDeleteConversations(ids: string[]) {
+    if (state.fatalError) throw new Error("请先恢复数据库连接");
+    const targets = state.conversations.filter(
+      (item) => ids.includes(item.id) && !state.active[item.id],
+    );
+    if (!targets.length) return [];
+    const purgeAt = Date.now() + PURGE_DELAY;
+    for (const item of targets) {
+      state.pendingDelete[item.id] = {
+        assistantId: item.assistantId,
+        purgeAt,
+      };
+      schedulePurge(item.id, purgeAt);
+    }
+    const hidden = new Set(targets.map((item) => item.id));
+    state.conversations = state.conversations.filter(
+      (item) => !hidden.has(item.id),
+    );
+    if (hidden.has(state.conversationId)) state.conversationId = "";
+    persistPending();
+    return [...hidden];
+  }
+  /** Restore chats that have not been purged yet; already-purged ids are ignored. */
+  function undoDelete(ids: string[]) {
+    const restorable = ids.filter((id) => state.pendingDelete[id]);
+    if (!restorable.length) return [];
+    let snapshot: Snapshot;
+    try {
+      snapshot = bridge.load();
+    } catch (error) {
+      report(error);
+      return [];
+    }
+    const restored: string[] = [];
+    for (const id of restorable) {
+      cancelPurgeTimer(id);
+      delete state.pendingDelete[id];
+      const record = snapshot.conversations.find((item) => item.id === id);
+      // Deleted on another device meanwhile: nothing left to restore.
+      if (!record) continue;
+      if (!state.conversations.some((item) => item.id === id))
+        state.conversations.push(record);
+      // A reload while pending dropped its messages from memory; read them back.
+      try {
+        ensureLoaded(id);
+      } catch (error) {
+        report(error);
+      }
+      restored.push(id);
+    }
+    persistPending();
+    return restored;
+  }
+  /** Hard-delete every entry whose purgeAt has passed; failures keep the entry for a retry. */
+  function purgeExpired() {
+    const now = Date.now();
+    const purged: string[] = [];
+    for (const [id, entry] of Object.entries(state.pendingDelete)) {
+      if (entry.purgeAt > now) {
+        schedulePurge(id, entry.purgeAt);
+        continue;
+      }
+      cancelPurgeTimer(id);
+      try {
+        removeConversation(id);
+      } catch (error) {
+        report(error);
+        continue;
+      }
+      delete state.pendingDelete[id];
+      purged.push(id);
+    }
+    if (purged.length) persistPending();
+    return purged;
+  }
+  function dispose() {
+    for (const id of [...purgeTimers.keys()]) cancelPurgeTimer(id);
   }
   function searchConversations(assistantId: string, query: string) {
     const needle = query.trim().toLowerCase();
@@ -691,6 +814,10 @@ export function createChatStore(bridge: Bridge) {
     searchConversations,
     removeConversation,
     removeAssistant,
+    softDeleteConversations,
+    undoDelete,
+    purgeExpired,
+    dispose,
     send,
     stop,
   };
