@@ -215,16 +215,25 @@ describe("设置与消息界面", () => {
     expect(codeCopy.attributes("data-copied")).toBe("true");
     await wrapper.get("a").trigger("click");
     expect(wrapper.emitted("openLink")![0]).toEqual(["https://example.com"]);
-    await wrapper
-      .findAll("button")
-      .find((button) => button.text() === "重新生成")!
-      .trigger("click");
+    await wrapper.get('[aria-label="重新生成"]').trigger("click");
     expect(wrapper.emitted("retry")).toHaveLength(1);
     wrapper.unmount();
   });
 });
 
 describe("安全边界与完整配置流程", () => {
+  it("侧栏顶部直接显示助手选择器，仍可打开和收起侧栏", async () => {
+    const wrapper = mount(App);
+    const sidebar = wrapper.get(".sidebar");
+    expect(sidebar.find("img").exists()).toBe(false);
+    expect(sidebar.text()).not.toContain("轻问");
+    expect(sidebar.get("button").attributes("role")).toBe("combobox");
+    await wrapper.get('[aria-label="打开侧栏"]').trigger("click");
+    expect(sidebar.classes()).toContain("is-open");
+    await sidebar.get('[aria-label="收起侧栏"]').trigger("click");
+    expect(sidebar.classes()).not.toContain("is-open");
+    wrapper.unmount();
+  });
   it("空态只保留一行标题与助手头像，隐藏底部说明", () => {
     const wrapper = mount(App);
     expect(wrapper.get(".assistant-trigger-avatar").text()).toBe("✨");
@@ -488,9 +497,11 @@ describe("安全边界与完整配置流程", () => {
     vi.spyOn(bridge, "start").mockImplementation(mock.bridge.start);
     const wrapper = mount(App);
     await wrapper.get(".conversation-item").trigger("click");
+    const actions = wrapper.get(".message.assistant .message-actions");
+    expect(actions.text()).toBe("");
     expect(
-      wrapper.findAll("button").some((button) => button.text() === "重新生成"),
-    ).toBe(true);
+      actions.findAll("button").map((button) => button.attributes("title")),
+    ).toEqual(["复制 Markdown", "复制纯文本", "重新生成"]);
     wrapper.unmount();
   });
   it("删除被引用的供应商时可把助手与聊天改指向其他供应商的模型", async () => {
@@ -1729,12 +1740,15 @@ describe("聊天交互与列表管理", () => {
     );
     await plain.trigger("click");
     await flushPromises();
-    expect(plain.text()).toBe("复制纯文本");
+    expect(plain.find(".copy-success").exists()).toBe(false);
     expect(wrapper.text()).toContain("剪贴板不可用");
     await plain.trigger("click");
     await flushPromises();
     expect(mock.bridge.copyText).toHaveBeenLastCalledWith("回答");
-    expect(plain.text()).toBe("已复制");
+    expect(plain.find(".copy-success").exists()).toBe(true);
+    expect(wrapper.find('[aria-label="复制回复"] .copy-success').exists()).toBe(
+      false,
+    );
     await wrapper.get('[aria-label="复制回复"]').trigger("click");
     expect(mock.bridge.copyText).toHaveBeenLastCalledWith("**回答**");
     wrapper.unmount();

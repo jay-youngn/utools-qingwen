@@ -783,9 +783,14 @@ onBeforeUnmount(() => {
       @click="sidebarOpen = false"
     />
     <aside class="sidebar" :class="{ 'is-open': sidebarOpen }">
-      <div class="brand">
-        <img src="/logo.png" alt="" /><span>轻问</span
-        ><button
+      <div class="sidebar-top">
+        <AssistantSelector
+          :assistants="state.assistants"
+          :selected-id="state.assistantId"
+          :providers="state.providers"
+          @select="switchAssistant"
+        />
+        <button
           class="icon-button mobile-only"
           aria-label="收起侧栏"
           @click="sidebarOpen = false"
@@ -793,12 +798,6 @@ onBeforeUnmount(() => {
           <PanelLeftClose :size="17" />
         </button>
       </div>
-      <AssistantSelector
-        :assistants="state.assistants"
-        :selected-id="state.assistantId"
-        :providers="state.providers"
-        @select="switchAssistant"
-      />
       <button
         class="new-chat"
         :disabled="state.fatalError"

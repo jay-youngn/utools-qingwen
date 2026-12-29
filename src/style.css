@@ -141,25 +141,15 @@ svg {
   flex-direction: column;
   gap: 10px;
 }
-.brand {
+.sidebar-top {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.brand img {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-md);
-}
-.brand > span {
-  white-space: nowrap;
 }
 .assistant-selector {
   position: relative;
+  flex: 1;
+  min-width: 0;
 }
 .assistant-trigger {
   width: 100%;
@@ -1208,6 +1198,17 @@ svg {
 .message.user .message-actions {
   justify-content: flex-end;
 }
+.message.assistant .message-actions {
+  gap: 2px;
+  margin-top: 4px;
+}
+.message-actions .icon-button {
+  width: 28px;
+  height: 28px;
+}
+.message-actions .copy-success {
+  color: var(--success);
+}
 .message-actions .text-button {
   font-size: var(--font-xs);
   line-height: 16px;
@@ -2156,9 +2157,6 @@ svg {
   }
   .mobile-only {
     display: inline-flex;
-  }
-  .brand .mobile-only {
-    margin-left: auto;
   }
   .chat-header {
     height: 52px;

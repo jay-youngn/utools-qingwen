@@ -166,28 +166,43 @@ function contentClick(event: MouseEvent) {
         </button>
         <template v-else-if="message.content">
           <button
-            class="text-button"
+            class="icon-button"
             aria-label="复制回复"
+            title="复制 Markdown"
             @click="copy('markdown')"
           >
-            <Check v-if="copied === 'markdown'" :size="12" /><Copy
-              v-else
-              :size="12"
-            />{{ copied === "markdown" ? "已复制" : "复制" }}
+            <Check
+              v-if="copied === 'markdown'"
+              class="copy-success"
+              :size="15"
+            />
+            <Copy v-else :size="15" />
           </button>
           <button
-            class="text-button"
+            class="icon-button"
             aria-label="复制纯文本"
+            title="复制纯文本"
             @click="copy('plain')"
           >
-            <Check v-if="copied === 'plain'" :size="12" /><ClipboardType
-              v-else
-              :size="12"
-            />{{ copied === "plain" ? "已复制" : "复制纯文本" }}
+            <Check v-if="copied === 'plain'" class="copy-success" :size="15" />
+            <ClipboardType v-else :size="15" />
           </button>
         </template>
-        <button v-if="retryable" class="text-button" @click="emit('retry')">
-          <RotateCcw :size="12" />{{ unanswered ? "重试回复" : "重新生成" }}
+        <button
+          v-if="retryable && unanswered"
+          class="text-button"
+          @click="emit('retry')"
+        >
+          <RotateCcw :size="12" />重试回复
+        </button>
+        <button
+          v-else-if="retryable"
+          class="icon-button"
+          aria-label="重新生成"
+          title="重新生成"
+          @click="emit('retry')"
+        >
+          <RotateCcw :size="15" />
         </button>
       </div>
     </div>
