@@ -394,6 +394,49 @@ describe("聊天状态与持久化", () => {
       }).remapped,
     ).toBe(0);
   });
+  it("待删聊天仍引用供应商时，删除不能先改动其他引用", () => {
+    const mock = memoryBridge({
+      providers: [provider, { ...provider, id: "other" }],
+    });
+    const store = createChatStore(mock.bridge);
+    const hidden = store.newConversation();
+    store.newConversation();
+    store.softDeleteConversations([hidden.id]);
+    const before = mock.bridge.load();
+    expect(() => store.removeProvider(provider.id)).toThrow("待删除");
+    expect(() =>
+      store.removeProvider(provider.id, {
+        providerId: "other",
+        modelId: "test-model",
+      }),
+    ).toThrow("待删除");
+    expect(mock.bridge.load()).toEqual(before);
+    expect(store.assistant()?.providerId).toBe(provider.id);
+    expect(store.conversation()?.providerId).toBe(provider.id);
+    expect(mock.bridge.removeProvider).not.toHaveBeenCalled();
+    expect(store.removeProvider("other")).toBe(0);
+    store.undoDelete([hidden.id]);
+    expect(store.removeProvider(provider.id)).toBe(3);
+  });
+  it.each(["引用写入", "供应商删除"])("%s失败后恢复原模型引用", (failure) => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    store.newConversation();
+    const before = mock.bridge.load();
+    const fail = () => {
+      throw new Error("写入失败");
+    };
+    if (failure === "引用写入") {
+      const save = vi.mocked(mock.bridge.save);
+      save
+        .mockImplementationOnce(save.getMockImplementation()!)
+        .mockImplementationOnce(fail);
+    } else vi.mocked(mock.bridge.removeProvider).mockImplementationOnce(fail);
+    expect(() => store.removeProvider(provider.id)).toThrow("写入失败");
+    expect(mock.bridge.load()).toEqual(before);
+    expect(store.assistant()?.providerId).toBe(provider.id);
+    expect(store.conversation()?.providerId).toBe(provider.id);
+  });
   it("删除被引用的供应商时迁移或清空助手与聊天的引用", () => {
     const other = {
       ...provider,
@@ -867,6 +910,53 @@ describe("聊天状态与持久化", () => {
     expect(() => store.removeAssistant("missing")).toThrow("助手不存在");
     expect(store.state.assistants).toHaveLength(2);
   });
+  it.each([
+    { type: "error", error: { code: "network", message: "断网" } },
+    { type: "cancelled" },
+    { type: "done", status: "incomplete", text: "截断" },
+    { type: "done", status: "refused", text: "拒绝" },
+  ] satisfies GenerationEvent[])("重新生成未成功时保留原回答 %o", (event) => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    store.send("问题");
+    mock.latest().emit({ type: "done", status: "completed", text: "原回答" });
+    const original = mock.data.messages[1]!;
+    store.send("", original.id);
+    mock.latest().emit({ type: "delta", text: "临时内容" });
+    expect(createChatStore(mock.bridge).state.messages.at(-1)).toEqual(
+      original,
+    );
+    store.reload();
+    expect(store.state.messages.at(-1)?.content).toBe("临时内容");
+    mock.latest().emit(event);
+    expect(store.state.messages.at(-1)).toEqual(original);
+    expect(mock.data.messages).toEqual([
+      expect.objectContaining({ role: "user" }),
+      original,
+    ]);
+    expect(store.state.error).toContain("已保留原回复");
+    store.send("继续");
+    expect(mock.latest().input.messages[1]?.content).toBe("原回答");
+  });
+  it("重新生成保存失败时原记录仍在，重试成功才覆盖", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    store.send("问题");
+    mock.latest().emit({ type: "done", status: "completed", text: "原回答" });
+    store.send("", mock.data.messages[1]!.id);
+    vi.mocked(mock.bridge.save).mockImplementationOnce(() => {
+      throw new Error("写入失败");
+    });
+    mock.latest().emit({ type: "done", status: "completed", text: "新回答" });
+    expect(mock.data.messages[1]?.content).toBe("原回答");
+    store.reload();
+    expect(store.state.messages[1]?.content).toBe("新回答");
+    store.retrySaving();
+    expect(mock.data.messages.map((item) => item.content)).toEqual([
+      "问题",
+      "新回答",
+    ]);
+  });
   it("已完成的最后一条回复可重新生成，并覆盖旧内容", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
@@ -899,6 +989,20 @@ describe("聊天状态与持久化", () => {
     mock.latest().emit({ type: "done", status: "completed", text: "回复二" });
     expect(store.conversation()!.title).toBe("新聊天");
   });
+  it("同步通知到达前，改名与发送不能复活已删除的聊天", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const id = store.newConversation().id;
+    const remote = createChatStore(mock.bridge);
+    remote.removeConversation(id);
+    expect(() => store.renameConversation(id, "新标题")).toThrow("聊天不存在");
+    const second = store.newConversation().id;
+    remote.removeConversation(second);
+    expect(() => store.send("问题")).toThrow("聊天不存在");
+    expect(mock.data.conversations).toEqual([]);
+    expect(mock.data.messages).toEqual([]);
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+  });
   it("重命名刷新排序时间，改模型或参数不刷新", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
@@ -911,6 +1015,75 @@ describe("聊天状态与持久化", () => {
     expect(store.conversation()!.updatedAt).toBe(original + 5000);
     vi.restoreAllMocks();
   });
+  it.each([true, false])(
+    "远端删除后迟到的回复不能复活聊天或留下孤儿消息，已重载 %s",
+    (refresh) => {
+      const mock = memoryBridge();
+      const store = createChatStore(mock.bridge);
+      store.send("问题");
+      const id = store.state.conversationId;
+      const request = mock.latest();
+      createChatStore(mock.bridge).removeConversation(id);
+      if (refresh) {
+        store.reload();
+        expect(mock.bridge.cancel).toHaveBeenCalledWith(
+          request.input.requestId,
+        );
+      }
+      request.emit({ type: "done", status: "completed", text: "迟到" });
+      expect(store.state.active[id]).toBeUndefined();
+      expect(store.state.conversations).toEqual([]);
+      expect(store.state.messages).toEqual([]);
+      expect(mock.data.conversations).toEqual([]);
+      expect(mock.data.messages).toEqual([]);
+    },
+  );
+  it.each([true, false])(
+    "后台回复保留已同步的标题和参数，已重载 %s",
+    (refresh) => {
+      const mock = memoryBridge();
+      const store = createChatStore(mock.bridge);
+      store.send("问题");
+      const remote = mock.data.conversations[0]!;
+      remote.title = "远端标题";
+      remote.parameters.historyLimit = 3;
+      if (refresh) store.reload();
+      mock.latest().emit({ type: "done", status: "completed", text: "回复" });
+      expect(mock.data.conversations[0]).toMatchObject({
+        title: "远端标题",
+        parameters: { historyLimit: 3 },
+      });
+      expect(store.conversation()).toEqual(mock.data.conversations[0]);
+    },
+  );
+  it.each([true, false])(
+    "完成时读取失败保留可重试的结果，重试前远端删除 %s",
+    (removed) => {
+      const mock = memoryBridge();
+      const store = createChatStore(mock.bridge);
+      store.send("问题");
+      vi.mocked(mock.bridge.load).mockImplementationOnce(() => {
+        throw new Error("暂时不可读");
+      });
+      mock.latest().emit({ type: "done", status: "completed", text: "回复" });
+      expect(mock.data.messages).toHaveLength(1);
+      expect(store.state.messages[1]?.content).toBe("回复");
+      expect(store.state.error).toContain("暂时不可读");
+      if (removed)
+        createChatStore(mock.bridge).removeConversation(
+          store.state.conversationId,
+        );
+      else mock.data.conversations[0]!.title = "远端修改";
+      store.retrySaving();
+      expect(store.state.unsaved).toEqual({});
+      expect(mock.data.messages.map((item) => item.content)).toEqual(
+        removed ? [] : ["问题", "回复"],
+      );
+      expect(mock.data.conversations.map((item) => item.title)).toEqual(
+        removed ? [] : ["远端修改"],
+      );
+    },
+  );
   it("云端同步刷新不覆盖进行中的流式文本", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
@@ -1138,6 +1311,56 @@ describe("聊天状态与持久化", () => {
     expect(localStorage.getItem("qingwen:pending-delete")).toBeNull();
     store.dispose();
     vi.useRealTimers();
+  });
+  it("撤销时读取失败也必须取消硬删，重开后只清理未撤销的聊天", () => {
+    vi.useFakeTimers();
+    try {
+      const mock = memoryBridge({
+        conversations: [seedChat("c1", "保留", 20), seedChat("c2", "删除", 10)],
+        messages: [seedMsg("m1", "c1"), seedMsg("m2", "c2")],
+      });
+      const store = createChatStore(mock.bridge);
+      store.softDeleteConversations(["c1", "c2"]);
+      vi.mocked(mock.bridge.load).mockImplementationOnce(() => {
+        throw new Error("暂时不可读");
+      });
+      store.undoDelete(["c1"]);
+      expect(localStorage.getItem("qingwen:pending-delete")).not.toContain(
+        "c1",
+      );
+      vi.advanceTimersByTime(9000);
+      store.dispose();
+      const reopened = createChatStore(mock.bridge);
+      expect(reopened.state.conversations.map((item) => item.id)).toEqual([
+        "c1",
+      ]);
+      expect(mock.data.messages.map((item) => item.id)).toEqual(["m1"]);
+      reopened.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("撤销登记写入失败先停删，恢复存储后重新读取并取消重启补删", () => {
+    vi.useFakeTimers();
+    try {
+      const mock = memoryBridge({
+        conversations: [seedChat("c1", "保留", 20)],
+      });
+      const store = createChatStore(mock.bridge);
+      store.softDeleteConversations(["c1"]);
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => {
+        throw new Error("本机存储不可用");
+      });
+      store.undoDelete(["c1"]);
+      expect(store.state.error).toContain("请勿关闭窗口");
+      vi.advanceTimersByTime(9000);
+      store.reload();
+      expect(store.state.fatalError).toBe(false);
+      expect(createChatStore(mock.bridge).state.conversations).toHaveLength(1);
+      expect(mock.bridge.remove).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("撤销恢复未 purge 的会话，已 purge 的 id 被忽略", () => {
     vi.useFakeTimers();

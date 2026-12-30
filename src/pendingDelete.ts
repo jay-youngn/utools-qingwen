@@ -63,7 +63,9 @@ export function writePendingDelete(map: PendingDeleteMap) {
   try {
     if (Object.keys(map).length) localStorage.setItem(KEY, JSON.stringify(map));
     else localStorage.removeItem(KEY);
+    return true;
   } catch {
     /* 存储不可用或已满：保留内存副本，本次会话内仍可撤销。 */
+    return false;
   }
 }

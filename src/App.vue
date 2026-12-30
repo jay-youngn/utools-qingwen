@@ -249,6 +249,7 @@ const draftOwners = computed(
     ]),
 );
 watch(draftOwners, (owners) => {
+  if (state.fatalError) return;
   for (const key of Object.keys(drafts))
     if (!owners.has(key)) delete drafts[key];
 });
@@ -269,7 +270,7 @@ const modelSelection = computed(() =>
 );
 function act(action: () => void) {
   try {
-    state.error = "";
+    if (!state.fatalError) state.error = "";
     action();
   } catch (error) {
     store.report(error);
@@ -409,10 +410,10 @@ function showUndoToast(ids: string[]) {
 function undoDelete() {
   const pending = undoToast.value;
   if (!pending) return;
-  clearTimeout(undoTimer);
-  undoToast.value = null;
   act(() => {
     store.undoDelete(pending.ids);
+    clearTimeout(undoTimer);
+    undoToast.value = null;
   });
 }
 async function loadOlder() {
@@ -541,13 +542,10 @@ function keydown(event: KeyboardEvent) {
 }
 const renameTargetId = ref("");
 const promptTargetId = ref("");
-function startRename(conversationId?: string) {
-  const target =
-    (conversationId &&
-      state.conversations.find((item) => item.id === conversationId)) ||
-    chat.value;
-  if (!target) return;
+function startRename(conversationId = state.conversationId) {
+  const target = state.conversations.find((item) => item.id === conversationId);
   closeMenu();
+  if (!target) return store.report("聊天不存在或已被删除");
   renameTargetId.value = target.id;
   rename.value = target.title;
   modal.value = "rename";
@@ -559,12 +557,14 @@ function openPrompt(conversationId?: string) {
 }
 function saveRename() {
   act(() => {
-    const target =
-      state.conversations.find((item) => item.id === renameTargetId.value) ||
-      chat.value;
-    if (target && rename.value.trim())
-      store.updateConversation({ ...target, title: rename.value.trim() });
-    modal.value = "";
+    const id = renameTargetId.value;
+    try {
+      if (rename.value.trim())
+        store.renameConversation(id, rename.value.trim());
+      modal.value = "";
+    } finally {
+      if (!state.conversations.some((item) => item.id === id)) modal.value = "";
+    }
   });
 }
 const promptConversation = computed(() =>

@@ -949,6 +949,32 @@ describe("安全边界与完整配置流程", () => {
     second.unmount();
     expect(localStorage.getItem("qingwen:drafts")).toBeNull();
   });
+  it("重命名期间目标被同步删除，不能把标题写到当前聊天", async () => {
+    const mock = memoryBridge({
+      conversations: [
+        seedConversation("a", "当前", 20),
+        seedConversation("b", "待改", 10),
+      ],
+    });
+    vi.spyOn(bridge, "load").mockImplementation(mock.bridge.load);
+    vi.spyOn(bridge, "save").mockImplementation(mock.bridge.save);
+    const subscribe = vi.spyOn(bridge, "onDataChange");
+    const wrapper = mount(App, { attachTo: document.body });
+    await wrapper.get(".conversation-item").trigger("click");
+    await wrapper
+      .findAll(".conversation-row")[1]!
+      .get(".conversation-menu-button")
+      .trigger("click");
+    await wrapper.get('[role="menuitem"]').trigger("click");
+    const dialog = wrapper.get('[role="dialog"]');
+    await dialog.get("input").setValue("不能写到当前聊天");
+    mock.data.conversations.pop();
+    subscribe.mock.calls[0]![0]();
+    await dialog.get("form").trigger("submit");
+    expect(mock.data.conversations[0]!.title).toBe("当前");
+    expect(wrapper.get(".error-banner").text()).toContain("聊天不存在");
+    wrapper.unmount();
+  });
   it("侧栏会话菜单可重命名指定会话并查看其系统提示词", async () => {
     const mock = memoryBridge({
       conversations: [
@@ -1932,6 +1958,36 @@ describe("聊天交互与列表管理", () => {
     vi.useRealTimers();
   });
 
+  it("撤销时数据库暂不可读，重新读取能找回聊天和草稿", async () => {
+    vi.useFakeTimers();
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c1", "旅行计划", 30), chat("c2", "其他聊天", 20)],
+    });
+    try {
+      await wrapper.get(".conversation-item").trigger("click");
+      await wrapper.get('[aria-label="输入消息"]').setValue("草稿");
+      await enterSelect(wrapper);
+      await wrapper.get(".conversation-item").trigger("click");
+      await wrapper.get(".batch-delete").trigger("click");
+      await wrapper.get(".button.danger-solid").trigger("click");
+      vi.mocked(mock.bridge.load).mockImplementationOnce(() => {
+        throw new Error("暂时不可读");
+      });
+      await wrapper.get(".undo-action").trigger("click");
+      vi.advanceTimersByTime(9000);
+      expect(mock.data.conversations).toHaveLength(2);
+      await wrapper.get(".conversation-item").trigger("click");
+      await wrapper.get(".error-banner button").trigger("click");
+      await wrapper.get(".conversation-item").trigger("click");
+      expect(
+        wrapper.get<HTMLTextAreaElement>('[aria-label="输入消息"]').element
+          .value,
+      ).toBe("草稿");
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
   it("软删保留草稿，purge 后才清理", async () => {
     vi.useFakeTimers();
     const { wrapper, mock } = mountApp({

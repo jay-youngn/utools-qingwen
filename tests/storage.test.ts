@@ -46,8 +46,26 @@ function database() {
   return { docs, secrets, utools, storage: createStorage(utools) };
 }
 
+function flatMessage(id: string, conversationId: string, content: string) {
+  return {
+    _id: `qingwen/message/${id}`,
+    _rev: "1",
+    schemaVersion: 1,
+    value: {
+      id,
+      conversationId,
+      role: "user",
+      content,
+      status: "completed",
+      createdAt: 1,
+    },
+  };
+}
+
 function preloadHost() {
+  const { docs, utools } = database();
   let enter!: (action?: { code?: string; payload?: unknown }) => void;
+  let pulled!: () => void;
   const copyText = vi.fn<(text: string) => boolean | void>();
   const onPluginEnter = vi.fn((callback: typeof enter) => {
     enter = callback;
@@ -58,10 +76,13 @@ function preloadHost() {
     {
       window,
       utools: {
-        ...database().utools,
+        ...utools,
         copyText,
         onPluginEnter,
         onPluginOut: vi.fn(),
+        onDbPull: (callback: () => void) => {
+          pulled = callback;
+        },
       },
       require: (path: string) =>
         path.includes("storage")
@@ -69,7 +90,14 @@ function preloadHost() {
           : { startRequest: vi.fn() },
     },
   );
-  return { bridge: window.aiAssistant!, enter, copyText, onPluginEnter };
+  return {
+    bridge: window.aiAssistant!,
+    docs,
+    pulled,
+    enter,
+    copyText,
+    onPluginEnter,
+  };
 }
 
 describe("uTools 数据存储适配", () => {
@@ -309,23 +337,10 @@ describe("uTools 数据存储适配", () => {
     expect(storage.listMessages("c1")).toEqual([]);
     expect(storage.listMessages("c2")).toHaveLength(1);
   });
-  it("旧版平铺消息文档迁移到会话目录且只迁移一次", () => {
+  it("平铺消息迁移到会话目录后，普通加载不再扫描全部消息", () => {
     const { storage, docs, utools } = database();
-    const seed = (id: string, conversationId: string, content: string) => ({
-      _id: `qingwen/message/${id}`,
-      _rev: "1",
-      schemaVersion: 1,
-      value: {
-        id,
-        conversationId,
-        role: "user",
-        content,
-        status: "completed",
-        createdAt: 1,
-      },
-    });
-    docs.set("qingwen/message/m1", seed("m1", "c1", "旧消息"));
-    docs.set("qingwen/message/m2", seed("m2", "c2", "另一个旧消息"));
+    docs.set("qingwen/message/m1", flatMessage("m1", "c1", "旧消息"));
+    docs.set("qingwen/message/m2", flatMessage("m2", "c2", "另一个旧消息"));
     expect(storage.listMessages("c1").map((item: any) => item.id)).toEqual([
       "m1",
     ]);
@@ -345,14 +360,113 @@ describe("uTools 数据存储适配", () => {
         .mocked(utools.db.allDocs)
         .mock.calls.filter(([prefix]) => prefix === "qingwen/message/").length;
     const scans = fullScans();
+    storage.load();
     storage.listMessages("c1");
+    storage.load();
     storage.listMessages("c2");
     expect(fullScans()).toBe(scans);
     expect(utools.db.get("qingwen/meta/message-scope")).toBeTruthy();
   });
+  it("标记先同步时，冷启动仍补迁晚到的平铺消息，保留已有分键版本", () => {
+    const { storage, docs, utools } = database();
+    storage.load();
+    const late = flatMessage("m1", "c1", "晚到消息");
+    const stale = flatMessage("m2", "c1", "过期内容");
+    storage.save("message", { ...stale.value, content: "当前内容" });
+    const current = docs.get("qingwen/message/c1/m2");
+    docs.set(late._id, late);
+    docs.set(stale._id, stale);
+
+    const reopened = createStorage(utools);
+    reopened.load();
+    expect(docs.has(late._id)).toBe(false);
+    expect(docs.has(stale._id)).toBe(false);
+    expect(docs.get("qingwen/message/c1/m2")).toBe(current);
+    expect(reopened.listMessages("c1")).toEqual(
+      expect.arrayContaining([late.value, current.value]),
+    );
+    expect(reopened.searchMessages("过期")).toEqual([]);
+    expect(reopened.searchMessages("晚到")).toEqual([
+      { conversationId: "c1", snippet: "晚到消息" },
+    ]);
+  });
+  it("补迁写入失败时仍可读、可搜，保留原件直到重试成功", () => {
+    const { storage, docs, utools } = database();
+    storage.load();
+    const late = flatMessage("m1", "c1", "晚到消息");
+    const other = flatMessage("m2", "c2", "另一聊天");
+    docs.set(late._id, late);
+    docs.set(other._id, other);
+    const reopened = createStorage(utools);
+    utools.db.put.mockReturnValueOnce({ ok: false, rev: "" });
+    expect(reopened.listMessages("c1")).toEqual([late.value]);
+    expect(docs.get("qingwen/message/c2/m2").value).toEqual(other.value);
+    expect(reopened.listMessages("c2")).toEqual([other.value]);
+    expect(docs.get(late._id)).toBe(late);
+    expect(docs.has("qingwen/message/c1/m1")).toBe(false);
+    expect(reopened.searchMessages("晚到")).toHaveLength(1);
+    expect(reopened.listMessages("c1")).toEqual([late.value]);
+    expect(docs.has(late._id)).toBe(false);
+    expect(docs.get("qingwen/message/c1/m1").value).toEqual(late.value);
+  });
+  it("清理旧副本失败时，读取和搜索只使用分键内容，删除失败不复活旧版", () => {
+    const { storage, docs, utools } = database();
+    const stale = flatMessage("m1", "c1", "旧副本");
+    const current = { ...stale.value, content: "新内容" };
+    storage.save("message", current);
+    docs.set(stale._id, stale);
+    utools.db.remove.mockImplementation((key) => ({
+      ok: key !== stale._id && docs.delete(key),
+    }));
+    expect(storage.listMessages("c1")).toEqual([current]);
+    expect(storage.searchMessages("旧副本")).toEqual([]);
+    expect(storage.searchMessages("新内容")).toHaveLength(1);
+    expect(() => storage.remove("message", "m1", "c1")).toThrow("删除失败");
+    expect(() => storage.removeConversationMessages("c1")).toThrow("删除失败");
+    expect(docs.get("qingwen/message/c1/m1").value).toEqual(current);
+    utools.db.remove.mockReset();
+    storage.remove("message", "m1", "c1");
+    expect(storage.listMessages("c1")).toEqual([]);
+    expect(storage.searchMessages("旧副本")).toEqual([]);
+  });
+  it("补迁持续失败时，整聊天删除同时清理两种键且不影响其他聊天", () => {
+    const { storage, docs, utools } = database();
+    storage.load();
+    const late = flatMessage("m1", "c1", "晚到消息");
+    const other = flatMessage("m3", "c2", "其他聊天");
+    docs.set(late._id, late);
+    docs.set(other._id, other);
+    storage.save("message", { ...late.value, id: "m2" });
+    const reopened = createStorage(utools);
+    utools.db.put.mockReturnValue({ ok: false, rev: "" });
+    reopened.removeConversationMessages("c1");
+    expect(docs.has(late._id)).toBe(false);
+    expect(docs.has("qingwen/message/c1/m2")).toBe(false);
+    expect(reopened.searchMessages("晚到")).toEqual([]);
+    expect(reopened.listMessages("c2")).toEqual([other.value]);
+  });
 });
 
 describe("preload 生命周期", () => {
+  it("每次同步先复核晚到消息再通知订阅者，退订后也可直接删除", () => {
+    const { bridge, docs, pulled } = preloadHost();
+    bridge.load();
+    const receive = vi.fn(() => bridge.loadMessages("c1"));
+    const unsubscribe = bridge.onDataChange(receive);
+    const first = flatMessage("m1", "c1", "第一批");
+    docs.set(first._id, first);
+    pulled();
+    expect(receive).toHaveReturnedWith([first.value]);
+    unsubscribe();
+
+    const second = flatMessage("m2", "c1", "第二批");
+    docs.set(second._id, second);
+    pulled();
+    bridge.removeConversationMessages("c1");
+    expect(receive).toHaveBeenCalledOnce();
+    expect(bridge.searchMessages("批")).toEqual([]);
+    expect(bridge.loadMessages("c1")).toEqual([]);
+  });
   it("只注册一次宿主监听，按 feature code 分发热启动意图且支持退订", () => {
     const { bridge, enter, onPluginEnter } = preloadHost();
     const first = vi.fn();

@@ -1,7 +1,7 @@
 "use strict";
 
 const PREFIX = "qingwen/";
-// Marks that legacy flat message docs were re-keyed under their conversation.
+const MESSAGE_PREFIX = `${PREFIX}message/`;
 const MESSAGE_SCOPE_MARKER = `${PREFIX}meta/message-scope`;
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const FIELDS = {
@@ -50,7 +50,8 @@ const FIELDS = {
 };
 
 function createStorage(utools) {
-  let migrated = false;
+  let pendingFlatKeys;
+  let markerRecorded = false;
   function validId(value) {
     return typeof value === "string" && ID_PATTERN.test(value);
   }
@@ -71,51 +72,67 @@ function createStorage(utools) {
       return doc.value;
     });
   }
-  // Older builds stored messages under <prefix>message/<id>, which makes
-  // per-conversation loading impossible. Re-key them once under
-  // <prefix>message/<conversationId>/<id>, then record a marker.
-  function ensureMigrated() {
-    if (migrated) return;
-    if (utools.db.get(MESSAGE_SCOPE_MARKER)) {
-      migrated = true;
+  function flatMessageTarget(doc) {
+    const value = doc?.value;
+    if (
+      doc?.schemaVersion !== 1 ||
+      !validId(value?.id) ||
+      doc._id !== `${MESSAGE_PREFIX}${value.id}` ||
+      !validId(value.conversationId)
+    )
       return;
-    }
-    for (const doc of utools.db.allDocs(`${PREFIX}message/`)) {
-      const value = doc.value;
-      if (!value || typeof value.id !== "string" || !validId(value.id))
-        continue;
-      const scope = messageScope(value);
-      if (!scope) continue;
-      const target = `${PREFIX}message/${scope}/${value.id}`;
-      if (doc._id === target) continue;
-      const existing = utools.db.get(target);
-      if (!existing) {
-        const { _rev, ...copy } = doc;
-        const result = utools.db.put({ ...copy, _id: target });
-        if (!result?.ok)
-          throw new Error(`迁移失败：${result?.message || "数据库不可用"}`);
-      }
-      const removal = utools.db.remove(doc._id);
-      if (!removal?.ok)
-        throw new Error(`迁移失败：${removal?.message || "数据库不可用"}`);
-    }
-    const marker = utools.db.put({
-      _id: MESSAGE_SCOPE_MARKER,
-      schemaVersion: 1,
-      value: { migratedAt: Date.now() },
-    });
-    if (!marker?.ok)
-      throw new Error(`迁移失败：${marker?.message || "数据库不可用"}`);
-    migrated = true;
+    return documentId("message", value.id, value.conversationId);
   }
-  function tryMigrate() {
+  // The marker can sync before the flat docs. Scan once per startup/pull,
+  // keeping only unresolved keys so retries don't rescan every conversation.
+  function scanMessages() {
+    const docs = utools.db.allDocs(MESSAGE_PREFIX);
+    pendingFlatKeys = new Map();
+    for (const doc of docs)
+      if (flatMessageTarget(doc))
+        pendingFlatKeys.set(doc._id, doc.value.conversationId);
+    return docs;
+  }
+  function migrateFlatKey(key) {
     try {
-      ensureMigrated();
-      return true;
+      const doc = utools.db.get(key);
+      const target = flatMessageTarget(doc);
+      if (!target) {
+        pendingFlatKeys.delete(key);
+        return;
+      }
+      if (!utools.db.get(target)) {
+        const { _rev, ...copy } = doc;
+        if (!utools.db.put({ ...copy, _id: target })?.ok) return;
+      }
+      removeDoc(doc);
     } catch (_) {
-      // Keep working in fallback mode; migration retries on the next call.
-      return false;
+      // Leave this key pending without blocking other conversations.
     }
+  }
+  function tryMigrate(conversationId) {
+    try {
+      const initialScan = !pendingFlatKeys;
+      if (initialScan) scanMessages();
+      for (const [key, scope] of pendingFlatKeys)
+        if (initialScan || !conversationId || conversationId === scope)
+          migrateFlatKey(key);
+      if (pendingFlatKeys.size || markerRecorded) return;
+      markerRecorded = Boolean(
+        utools.db.get(MESSAGE_SCOPE_MARKER) ||
+        utools.db.put({
+          _id: MESSAGE_SCOPE_MARKER,
+          schemaVersion: 1,
+          value: { migratedAt: Date.now() },
+        })?.ok,
+      );
+    } catch (_) {
+      // A failed scan or marker write can retry without blocking the overview.
+    }
+  }
+  function onDbPull() {
+    pendingFlatKeys = undefined;
+    tryMigrate();
   }
   function save(kind, record) {
     const scope = kind === "message" ? messageScope(record) : undefined;
@@ -138,59 +155,67 @@ function createStorage(utools) {
     if (!result?.ok)
       throw new Error(`保存失败：${result?.message || "数据库不可用"}`);
     if (scope) {
-      // Drop a legacy flat copy so the message is not read twice.
-      const legacyId = `${PREFIX}${kind}/${record.id}`;
-      if (utools.db.get(legacyId)) utools.db.remove(legacyId);
+      try {
+        removeFlatCopy(record.id, id);
+      } catch (_) {
+        // The scoped save succeeded; cleanup can retry independently.
+      }
     }
     return value;
   }
-  function removeKey(key) {
-    if (!utools.db.get(key)) return;
-    const result = utools.db.remove(key);
+  function removeDoc(doc) {
+    if (!doc) return;
+    const result = utools.db.remove(doc._id);
     if (!result?.ok)
       throw new Error(`删除失败：${result?.message || "数据库不可用"}`);
+    pendingFlatKeys?.delete(doc._id);
+  }
+  function removeFlatCopy(id, target) {
+    const doc = utools.db.get(documentId("message", id));
+    if (flatMessageTarget(doc) !== target) return;
+    pendingFlatKeys?.set(doc._id, doc.value.conversationId);
+    removeDoc(doc);
   }
   function remove(kind, id, conversationId) {
-    if (kind === "message") {
-      if (conversationId !== undefined)
-        removeKey(documentId(kind, id, conversationId));
-      removeKey(documentId(kind, id));
-      return;
+    const scope = kind === "message" ? conversationId : undefined;
+    const key = documentId(kind, id, scope);
+    if (scope) removeFlatCopy(id, key);
+    removeDoc(utools.db.get(key));
+  }
+  function readMessages(docs) {
+    if (!pendingFlatKeys.size) return readDocs(docs);
+    const unique = new Map();
+    for (const doc of docs) {
+      const target = flatMessageTarget(doc);
+      if (target && unique.has(target)) continue;
+      unique.set(target || doc._id, doc);
     }
-    removeKey(documentId(kind, id));
+    return readDocs([...unique.values()]);
   }
   function list(kind) {
+    if (kind === "message") return readMessages(scanMessages());
     return readDocs(utools.db.allDocs(`${PREFIX}${kind}/`));
   }
-  function listMessages(conversationId) {
+  function conversationDocs(conversationId) {
     if (!validId(conversationId)) throw new Error("数据标识无效");
-    if (tryMigrate())
-      return readDocs(utools.db.allDocs(`${PREFIX}message/${conversationId}/`));
-    const unique = new Map();
-    for (const message of readDocs(utools.db.allDocs(`${PREFIX}message/`)))
-      if (message.conversationId === conversationId)
-        unique.set(message.id, message);
-    return [...unique.values()];
+    tryMigrate(conversationId);
+    if (!pendingFlatKeys) scanMessages();
+    const scoped = utools.db.allDocs(`${MESSAGE_PREFIX}${conversationId}/`);
+    if (!pendingFlatKeys.size) return scoped;
+    // Delete flat copies first so a failed removal can't revive stale content.
+    const flat = [];
+    for (const [key, scope] of pendingFlatKeys) {
+      if (scope !== conversationId) continue;
+      const doc = utools.db.get(key);
+      if (doc?.value?.conversationId === conversationId) flat.push(doc);
+    }
+    return flat.concat(scoped);
+  }
+  function listMessages(conversationId) {
+    return readMessages(conversationDocs(conversationId));
   }
   function removeConversationMessages(conversationId) {
-    if (!validId(conversationId)) throw new Error("数据标识无效");
-    if (tryMigrate()) {
-      for (const doc of utools.db.allDocs(
-        `${PREFIX}message/${conversationId}/`,
-      )) {
-        const result = utools.db.remove(doc._id);
-        if (!result?.ok)
-          throw new Error(`删除失败：${result?.message || "数据库不可用"}`);
-      }
-      return;
-    }
-    for (const doc of utools.db.allDocs(`${PREFIX}message/`)) {
-      const scoped = doc._id.startsWith(`${PREFIX}message/${conversationId}/`);
-      if (!scoped && doc.value?.conversationId !== conversationId) continue;
-      const result = utools.db.remove(doc._id);
-      if (!result?.ok)
-        throw new Error(`删除失败：${result?.message || "数据库不可用"}`);
-    }
+    for (const doc of conversationDocs(conversationId)) removeDoc(doc);
   }
   function snippet(text, index, needleLength) {
     const start = Math.max(0, index - 18);
@@ -272,6 +297,7 @@ function createStorage(utools) {
     secretStore().removeItem(`${PREFIX}key/${id}`);
   }
   return {
+    onDbPull,
     save,
     remove,
     list,

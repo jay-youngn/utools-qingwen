@@ -140,11 +140,16 @@ describe("原生 HTTP 集成", () => {
       expect(captured.body.temperature).toBeUndefined();
     },
   );
-  it.each(["responses", "chat-completions"] as const)(
-    "%s 流式文本不会重复拼接终态",
-    async (protocol) => {
+  it.each([
+    ["responses", "text/event-stream"],
+    ["chat-completions", "text/event-stream"],
+    ["responses", "Text/Event-Stream; charset=utf-8"],
+    ["chat-completions", "TEXT/EVENT-STREAM ; charset=UTF-8"],
+  ] as const)(
+    "%s 识别 %s，流式文本不会重复拼接终态",
+    async (protocol, contentType) => {
       const url = await endpoint((_req, res) => {
-        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Content-Type", contentType);
         if (protocol === "responses") {
           res.write(sse({ type: "response.output_text.delta", delta: "你好" }));
           res.end(
@@ -173,6 +178,19 @@ describe("原生 HTTP 集成", () => {
       ]);
     },
   );
+  it("Content-Type 参数内的 text/event-stream 不改变 JSON 解析", async () => {
+    const url = await endpoint((_req, res) => {
+      res.setHeader(
+        "Content-Type",
+        'application/json; note="text/event-stream"',
+      );
+      res.end(JSON.stringify(output("普通回复")));
+    });
+    expect(await run(url, "responses").done).toMatchObject({
+      type: "done",
+      text: "普通回复",
+    });
+  });
   it("Responses 输出截断保留文本及原因", async () => {
     const url = await endpoint((_req, res) => {
       res.setHeader("Content-Type", "text/event-stream");

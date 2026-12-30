@@ -293,9 +293,10 @@ function startRequest(provider, apiKey, input, onEvent, options = {}) {
           const isSSE =
             ok &&
             body.stream &&
-            String(incoming.headers["content-type"]).includes(
-              "text/event-stream",
-            );
+            String(incoming.headers["content-type"])
+              .split(";", 1)[0]
+              .trim()
+              .toLowerCase() === "text/event-stream";
           let raw = "";
           let received = 0;
           watchdog();

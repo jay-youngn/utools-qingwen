@@ -107,4 +107,7 @@ utools.onPluginOut((isKill) => {
   if (isKill) for (const handle of [...requests.values()]) handle.cancel();
 });
 if (utools.onDbPull)
-  utools.onDbPull(() => dataListeners.forEach((callback) => callback()));
+  utools.onDbPull(() => {
+    storage.onDbPull();
+    dataListeners.forEach((callback) => callback());
+  });

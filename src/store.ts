@@ -56,13 +56,21 @@ export function createChatStore(bridge: Bridge) {
       { requestId: string; messageId: string; providerId: string }
     >,
     unread: new Set<string>(),
-    unsaved: {} as Record<string, { kind: RecordKind; value: RecordValue }>,
+    unsaved: {} as Record<
+      string,
+      { kind: RecordKind; value: RecordValue; baseTitle?: string }
+    >,
     /** 软删后等待硬删的会话；库中记录仍在，只是从列表隐藏。 */
     pendingDelete: readPendingDelete() as PendingDeleteMap,
   });
   const purgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let undoNotPersisted = false;
   function persistPending() {
-    writePendingDelete(JSON.parse(JSON.stringify(state.pendingDelete)));
+    const saved = writePendingDelete(
+      JSON.parse(JSON.stringify(state.pendingDelete)),
+    );
+    if (saved) undoNotPersisted = false;
+    return saved;
   }
   function cancelPurgeTimer(id: string) {
     const timer = purgeTimers.get(id);
@@ -182,8 +190,47 @@ export function createChatStore(bridge: Bridge) {
     }
     commitSelection(assistantId, conversationId);
   }
+  // Generation can change the timestamp and first-turn title, never model settings or pins.
+  function mergePendingChat(incoming: Conversation) {
+    const pending = state.unsaved[incoming.id];
+    if (pending?.kind !== "conversation" || !("title" in pending.value))
+      return incoming;
+    const merged = {
+      ...incoming,
+      title:
+        pending.baseTitle === undefined || pending.baseTitle === incoming.title
+          ? pending.value.title
+          : incoming.title,
+      updatedAt: Math.max(incoming.updatedAt, pending.value.updatedAt),
+    };
+    pending.value = merged;
+    return merged;
+  }
+  function discardConversation(id: string) {
+    // cancel() may synchronously emit a terminal event.
+    const request = state.active[id];
+    delete state.active[id];
+    if (request) bridge.cancel(request.requestId);
+    loadedConversations.delete(id);
+    for (const { value } of Object.values(state.unsaved))
+      if ("conversationId" in value && value.conversationId === id)
+        delete state.unsaved[value.id];
+    delete state.unsaved[id];
+    state.messages = state.messages.filter(
+      (item) => item.conversationId !== id,
+    );
+    invalidateMessages();
+    state.unread.delete(id);
+    state.conversations = state.conversations.filter((item) => item.id !== id);
+    if (state.conversationId === id) commitSelection(state.assistantId, "");
+    else forgetConversation(id);
+  }
   function reload() {
     try {
+      if (undoNotPersisted && !persistPending())
+        throw new Error(
+          "撤销记录尚未保存，请勿关闭窗口，恢复本机存储后重新读取",
+        );
       const snapshot = bridge.load();
       if (!snapshot.assistants.length) {
         const initial: Assistant = {
@@ -198,8 +245,16 @@ export function createChatStore(bridge: Bridge) {
         bridge.save("assistant", initial);
         snapshot.assistants.push(initial);
       }
-      const activeIds = new Set(Object.keys(state.active));
-      const pendingIds = new Set(Object.keys(state.unsaved));
+      const incomingChats = new Map(
+        snapshot.conversations.map((item) => [item.id, item]),
+      );
+      for (const id of Object.keys(state.active))
+        if (!incomingChats.has(id)) discardConversation(id);
+      for (const { kind, value } of Object.values(state.unsaved)) {
+        const id = "conversationId" in value ? value.conversationId : value.id;
+        if (kind !== "assistant" && !incomingChats.has(id))
+          delete state.unsaved[value.id];
+      }
       // Soft-deleted chats stay in the database until purge; never let a reload resurrect them.
       const hiddenIds = new Set(Object.keys(state.pendingDelete));
       const merge = <T extends { id: string }>(
@@ -217,28 +272,9 @@ export function createChatStore(bridge: Bridge) {
       ];
       state.providers = snapshot.providers;
       state.assistants = snapshot.assistants;
-      state.conversations = merge(
-        snapshot.conversations.filter((item) => !hiddenIds.has(item.id)),
-        state.conversations.filter((item) => !hiddenIds.has(item.id)),
-        (c) => activeIds.has(c.id) || pendingIds.has(c.id),
-      );
-      // Retained local chats and their retry snapshots must not undo a synced pin.
-      const incomingChats = new Map(
-        snapshot.conversations.map((item) => [item.id, item]),
-      );
-      for (const current of state.conversations) {
-        if (!activeIds.has(current.id) && !pendingIds.has(current.id)) continue;
-        const incoming = incomingChats.get(current.id);
-        if (!incoming) continue;
-        const unsaved = state.unsaved[current.id];
-        const copies = [current];
-        if (unsaved?.kind === "conversation" && "assistantId" in unsaved.value)
-          copies.push(unsaved.value);
-        for (const copy of copies) {
-          if (incoming.pinnedAt === undefined) delete copy.pinnedAt;
-          else copy.pinnedAt = incoming.pinnedAt;
-        }
-      }
+      state.conversations = snapshot.conversations
+        .filter((item) => !hiddenIds.has(item.id))
+        .map(mergePendingChat);
       const stillExists = new Set(state.conversations.map((item) => item.id));
       for (const id of [...loadedConversations])
         if (!stillExists.has(id)) loadedConversations.delete(id);
@@ -248,7 +284,9 @@ export function createChatStore(bridge: Bridge) {
       state.messages = merge(
         incomingMessages,
         state.messages,
-        (m) => activeIds.has(m.conversationId) || pendingIds.has(m.id),
+        (m) =>
+          state.active[m.conversationId]?.messageId === m.id ||
+          !!state.unsaved[m.id],
       ).sort((a, b) => a.createdAt - b.createdAt);
       invalidateMessages();
       const currentAssistantExists = state.assistants.some(
@@ -306,21 +344,51 @@ export function createChatStore(bridge: Bridge) {
     bridge.save(kind, JSON.parse(JSON.stringify(value)));
     delete state.unsaved[value.id];
   }
-  function persistTerminal(kind: RecordKind, value: RecordValue) {
+  function keepUnsaved(
+    kind: RecordKind,
+    value: RecordValue,
+    baseTitle?: string,
+  ) {
+    state.unsaved[value.id] = {
+      kind,
+      value: JSON.parse(JSON.stringify(value)),
+      baseTitle,
+    };
+  }
+  function persistTerminal(
+    kind: RecordKind,
+    value: RecordValue,
+    baseTitle?: string,
+  ) {
     try {
       persist(kind, value);
     } catch (error) {
-      state.unsaved[value.id] = {
-        kind,
-        value: JSON.parse(JSON.stringify(value)),
-      };
+      keepUnsaved(kind, value, baseTitle);
       report(error);
     }
   }
+  function latestChat(id: string) {
+    const incoming = bridge.load().conversations.find((item) => item.id === id);
+    if (!incoming) {
+      discardConversation(id);
+      return;
+    }
+    const current = mergePendingChat(incoming);
+    const index = state.conversations.findIndex((item) => item.id === id);
+    if (index !== -1) state.conversations[index] = current;
+    return current;
+  }
   function retrySaving() {
-    state.error = "";
-    for (const entry of Object.values(state.unsaved)) {
+    if (!state.fatalError) state.error = "";
+    for (const key of Object.keys(state.unsaved)) {
+      const entry = state.unsaved[key];
+      if (!entry) continue;
       try {
+        const id =
+          "conversationId" in entry.value
+            ? entry.value.conversationId
+            : entry.value.id;
+        if (entry.kind !== "assistant" && !latestChat(id)) continue;
         persist(entry.kind, entry.value);
       } catch (error) {
         report(error);
@@ -395,6 +463,12 @@ export function createChatStore(bridge: Bridge) {
         : value;
     persist("conversation", next);
     state.conversations[index] = JSON.parse(JSON.stringify(next));
+  }
+  function renameConversation(id: string, title: string) {
+    const current =
+      state.conversations.some((item) => item.id === id) && latestChat(id);
+    if (!current) throw new Error("聊天不存在或已被删除，未保存新标题");
+    updateConversation({ ...current, title });
   }
   function setPinned(id: string, pinned: boolean) {
     const current = state.conversations.find((item) => item.id === id);
@@ -487,9 +561,10 @@ export function createChatStore(bridge: Bridge) {
       Object.values(state.active).some((request) => request.providerId === id)
     )
       throw new Error("此供应商仍有请求进行中");
+    const snapshot = bridge.load();
     if (
       replacement &&
-      !state.providers.some(
+      !snapshot.providers.some(
         (p) =>
           p.id !== id &&
           p.id === replacement.providerId &&
@@ -497,14 +572,63 @@ export function createChatStore(bridge: Bridge) {
       )
     )
       throw new Error("请选择有效的替代模型");
+    if (
+      snapshot.conversations.some(
+        (chat) => chat.providerId === id && state.pendingDelete[chat.id],
+      )
+    )
+      throw new Error(
+        "待删除的聊天仍在使用此供应商，请先撤销删除或等待清理完成",
+      );
     const target = replacement ?? { providerId: "", modelId: "" };
-    const migrated = retargetReferences(
-      (item) => item.providerId === id,
-      target,
-    );
-    bridge.removeProvider(id);
+    const references = [
+      ...snapshot.assistants.filter((item) => item.providerId === id),
+      ...snapshot.conversations.filter((item) => item.providerId === id),
+    ];
+    const changed: (Assistant | Conversation)[] = [];
+    try {
+      for (const item of references) {
+        bridge.save("assistantId" in item ? "conversation" : "assistant", {
+          ...item,
+          ...target,
+        });
+        changed.push(item);
+      }
+      bridge.removeProvider(id);
+    } catch (error) {
+      // The database has no multi-document transaction. Undo only our own model changes.
+      try {
+        const latest = bridge.load();
+        if (latest.providers.some((item) => item.id === id)) {
+          for (const original of changed.reverse()) {
+            const chat = "assistantId" in original;
+            const current = (
+              chat ? latest.conversations : latest.assistants
+            ).find((item) => item.id === original.id);
+            if (
+              current?.providerId === target.providerId &&
+              current.modelId === target.modelId
+            )
+              bridge.save(chat ? "conversation" : "assistant", {
+                ...current,
+                providerId: id,
+                modelId: original.modelId,
+              });
+          }
+        }
+      } catch (restoreError) {
+        reload();
+        throw new Error(
+          `删除供应商失败，部分引用可能未恢复，请检查助手和聊天的模型：${String(restoreError)}`,
+        );
+      }
+      reload();
+      throw error;
+    }
+    for (const item of [...state.assistants, ...state.conversations])
+      if (item.providerId === id) Object.assign(item, target);
     state.providers = state.providers.filter((item) => item.id !== id);
-    return migrated.assistants + migrated.conversations;
+    return changed.length;
   }
   async function testConnection(
     provider: Provider,
@@ -547,19 +671,8 @@ export function createChatStore(bridge: Bridge) {
   function removeConversation(id: string) {
     stop(id);
     bridge.removeConversationMessages(id);
-    loadedConversations.delete(id);
-    for (const message of messagesOf(id)) delete state.unsaved[message.id];
-    state.messages = state.messages.filter(
-      (item) => item.conversationId !== id,
-    );
-    invalidateMessages();
     bridge.remove("conversation", id);
-    delete state.unsaved[id];
-    delete state.active[id];
-    state.unread.delete(id);
-    state.conversations = state.conversations.filter((item) => item.id !== id);
-    if (state.conversationId === id) commitSelection(state.assistantId, "");
-    else forgetConversation(id);
+    discardConversation(id);
   }
   function removeAssistant(id: string) {
     if (!state.assistants.some((item) => item.id === id))
@@ -624,17 +737,25 @@ export function createChatStore(bridge: Bridge) {
   function undoDelete(ids: string[]) {
     const restorable = ids.filter((id) => state.pendingDelete[id]);
     if (!restorable.length) return [];
+    for (const id of restorable) {
+      cancelPurgeTimer(id);
+      delete state.pendingDelete[id];
+    }
+    undoNotPersisted = !persistPending();
     let snapshot: Snapshot;
     try {
+      if (undoNotPersisted)
+        throw new Error(
+          "撤销记录尚未保存，请勿关闭窗口，恢复本机存储后重新读取",
+        );
       snapshot = bridge.load();
     } catch (error) {
+      state.fatalError = true;
       report(error);
       return [];
     }
     const restored: string[] = [];
     for (const id of restorable) {
-      cancelPurgeTimer(id);
-      delete state.pendingDelete[id];
       const record = snapshot.conversations.find((item) => item.id === id);
       // Deleted on another device meanwhile: nothing left to restore.
       if (!record) {
@@ -652,7 +773,6 @@ export function createChatStore(bridge: Bridge) {
       }
       restored.push(id);
     }
-    persistPending();
     return restored;
   }
   /** Hard-delete every entry whose purgeAt has passed; failures keep the entry for a retry. */
@@ -725,6 +845,8 @@ export function createChatStore(bridge: Bridge) {
         )
       )
         throw new Error("当前聊天有未保存数据，请先重试保存");
+      chat = latestChat(chat.id);
+      if (!chat) throw new Error("聊天不存在或已被删除，未发送消息");
       if (retryMessageId) {
         const history = messagesOf(chat.id);
         const candidate = history.find(
@@ -793,6 +915,7 @@ export function createChatStore(bridge: Bridge) {
     const chatId = chat.id;
     let user: Message;
     let reply: Message;
+    let previousReply: Message | undefined;
     let autoTitle = false;
     if (unanswered) {
       user = unanswered;
@@ -831,8 +954,8 @@ export function createChatStore(bridge: Bridge) {
         error: undefined,
         reason: undefined,
       };
-      // Remove the previous terminal result before retrying; a crash cannot resurrect it as the new answer.
-      bridge.remove("message", oldReply.id, oldReply.conversationId);
+      // The same document is replaced only after a complete response arrives.
+      previousReply = oldReply;
       const position = state.messages.findIndex(
         (item) => item.id === oldReply.id,
       );
@@ -867,10 +990,11 @@ export function createChatStore(bridge: Bridge) {
       state.messages.push(user, reply);
       invalidateMessages();
     }
+    const baseTitle = chat.title;
     if (autoTitle && chat.title === "新聊天")
       chat.title = user.content.replace(/\s+/g, " ").slice(0, 24);
     chat.updatedAt = Date.now();
-    persistTerminal("conversation", chat);
+    persistTerminal("conversation", chat, baseTitle);
     const requestId = makeId();
     state.active[chatId] = {
       requestId,
@@ -885,6 +1009,24 @@ export function createChatStore(bridge: Bridge) {
         message.content += event.text;
         return;
       }
+      delete state.active[chatId];
+      if (
+        previousReply &&
+        !(event.type === "done" && event.status === "completed")
+      ) {
+        state.messages[state.messages.indexOf(message)] = previousReply;
+        invalidateMessages();
+        const reason =
+          event.type === "error"
+            ? event.error.message
+            : event.type === "cancelled"
+              ? "已停止"
+              : event.status === "refused"
+                ? "模型拒绝回复"
+                : "回复被截断";
+        report(`重新生成未完成（${reason}），已保留原回复`);
+        return;
+      }
       if (event.type === "done") {
         message.content = event.text;
         message.status = event.status;
@@ -893,21 +1035,28 @@ export function createChatStore(bridge: Bridge) {
         message.status = "error";
         message.error = event.error.message;
       } else message.status = "cancelled";
-      delete state.active[chatId];
-      persistTerminal("message", message);
-      const currentChat = state.conversations.find(
-        (item) => item.id === chatId,
-      );
-      if (currentChat) {
-        if (
-          event.type === "done" &&
-          event.status === "completed" &&
-          state.conversationId !== chatId
-        )
-          state.unread.add(chatId);
-        currentChat.updatedAt = Date.now();
-        persistTerminal("conversation", currentChat);
+      let currentChat: Conversation | undefined;
+      try {
+        currentChat = latestChat(chatId);
+      } catch (error) {
+        keepUnsaved("message", message);
+        report(error);
+        return;
       }
+      if (!currentChat) return;
+      persistTerminal("message", message);
+      if (
+        event.type === "done" &&
+        event.status === "completed" &&
+        state.conversationId !== chatId
+      )
+        state.unread.add(chatId);
+      currentChat.updatedAt = Math.max(currentChat.updatedAt, Date.now());
+      persistTerminal(
+        "conversation",
+        currentChat,
+        state.unsaved[chatId]?.baseTitle ?? currentChat.title,
+      );
     }
     try {
       bridge.start(
@@ -950,6 +1099,7 @@ export function createChatStore(bridge: Bridge) {
     canReuseCurrentConversation,
     newConversation,
     updateConversation,
+    renameConversation,
     setPinned,
     saveAssistant,
     saveProvider,
