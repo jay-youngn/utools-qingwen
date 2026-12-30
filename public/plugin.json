@@ -6,7 +6,7 @@
   "features": [
     {
       "code": "qingwen",
-      "description": "自带模型的轻量 AI 对话助手",
+      "description": "自定义模型的轻量 AI 对话助手",
       "cmds": ["轻问", "AI 聊天", "模型对话", "AI 对话"]
     },
     {
