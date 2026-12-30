@@ -418,6 +418,31 @@ describe("聊天状态与持久化", () => {
     store.undoDelete([hidden.id]);
     expect(store.removeProvider(provider.id)).toBe(3);
   });
+  it("修改供应商移除模型时迁移待删聊天引用，撤销删除后仍可发送", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const chat = store.newConversation();
+    store.softDeleteConversations([chat.id]);
+    mock.data.conversations[0]!.title = "远端标题";
+    const result = store.saveProvider({
+      ...provider,
+      models: [{ id: "next-model", name: "新模型" }],
+    });
+    expect(result.remapped).toBe(2);
+    expect(mock.data.conversations[0]).toMatchObject({
+      title: "远端标题",
+      providerId: provider.id,
+      modelId: "next-model",
+    });
+    expect(store.undoDelete([chat.id])).toEqual([chat.id]);
+    const restored = store.state.conversations.find(
+      (item) => item.id === chat.id,
+    )!;
+    expect(restored.modelId).toBe("next-model");
+    store.selectConversation(chat.id);
+    store.send("撤销后继续");
+    expect(mock.latest().input.model).toBe("next-model");
+  });
   it.each(["引用写入", "供应商删除"])("%s失败后恢复原模型引用", (failure) => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
@@ -999,6 +1024,68 @@ describe("聊天状态与持久化", () => {
     const second = store.newConversation().id;
     remote.removeConversation(second);
     expect(() => store.send("问题")).toThrow("聊天不存在");
+    expect(mock.data.conversations).toEqual([]);
+    expect(mock.data.messages).toEqual([]);
+    expect(mock.bridge.start).not.toHaveBeenCalled();
+  });
+  it("同步通知到达前，本机置顶、切模型和保存参数保留远端修改", () => {
+    const mock = memoryBridge({
+      providers: [
+        {
+          ...provider,
+          models: [
+            { id: "test-model", name: "测试模型" },
+            { id: "other-model", name: "另一模型" },
+          ],
+        },
+      ],
+    });
+    const store = createChatStore(mock.bridge);
+    const id = store.newConversation().id;
+    const remote = createChatStore(mock.bridge);
+    remote.renameConversation(id, "远端标题");
+    remote.setPinned(id, true);
+    const remoteState = JSON.parse(JSON.stringify(mock.data.conversations[0]));
+    store.updateConversation({
+      ...store.conversation()!,
+      modelId: "other-model",
+    });
+    expect(mock.data.conversations[0]).toMatchObject({
+      title: "远端标题",
+      pinnedAt: remoteState.pinnedAt,
+      updatedAt: remoteState.updatedAt,
+      modelId: "other-model",
+    });
+    remote.renameConversation(id, "远端再次改名");
+    const snapshot = store.conversation()!;
+    store.updateConversation({
+      ...snapshot,
+      parameters: { ...snapshot.parameters, temperature: 0.4 },
+    });
+    expect(mock.data.conversations[0]!.title).toBe("远端再次改名");
+    expect(mock.data.conversations[0]!.parameters.temperature).toBe(0.4);
+    remote.renameConversation(id, "远端三改");
+    store.setPinned(id, false);
+    expect(mock.data.conversations[0]!.title).toBe("远端三改");
+    expect(mock.data.conversations[0]!.pinnedAt).toBeUndefined();
+  });
+  it("同步通知到达前，修改模型、参数与置顶不会复活远端已删除的聊天", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const first = store.newConversation().id;
+    const remote = createChatStore(mock.bridge);
+    remote.removeConversation(first);
+    const firstSnapshot = JSON.parse(JSON.stringify(store.conversation()!));
+    expect(() =>
+      store.updateConversation({
+        ...firstSnapshot,
+        parameters: { ...firstSnapshot.parameters, temperature: 0.2 },
+      }),
+    ).toThrow("聊天不存在或已被删除");
+    expect(store.conversation()).toBeUndefined();
+    const second = store.newConversation().id;
+    remote.removeConversation(second);
+    expect(() => store.setPinned(second, true)).toThrow("聊天不存在或已被删除");
     expect(mock.data.conversations).toEqual([]);
     expect(mock.data.messages).toEqual([]);
     expect(mock.bridge.start).not.toHaveBeenCalled();

@@ -7,9 +7,16 @@ class SSEParser {
     this.data = [];
     this.event = "";
     this.eventSize = 0;
+    this.started = false;
   }
 
   push(text, end = false) {
+    // A single leading UTF-8 BOM is allowed by the SSE spec and must not
+    // become part of the first field name.
+    if (!this.started && text) {
+      if (text[0] === "\uFEFF") text = text.slice(1);
+      this.started = true;
+    }
     this.buffer += text;
     if (this.buffer.length + this.eventSize > 2 * 1024 * 1024)
       throw new Error("流式事件过大");
@@ -18,7 +25,8 @@ class SSEParser {
       if (
         !end &&
         this.buffer[index] === "\r" &&
-        index === this.buffer.length - 1
+        index === this.buffer.length - 1 &&
+        index > 0
       )
         break;
       const line = this.buffer.slice(0, index);

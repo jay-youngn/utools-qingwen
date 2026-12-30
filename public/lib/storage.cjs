@@ -293,8 +293,10 @@ function createStorage(utools) {
       (record) => record.providerId === id,
     );
     if (used) throw new Error("供应商仍被助手或聊天引用，请先更换其模型");
-    remove("provider", id);
+    // Remove the secret first: if that fails, the provider stays visible so the
+    // user can retry instead of leaving an unreachable key behind.
     secretStore().removeItem(`${PREFIX}key/${id}`);
+    remove("provider", id);
   }
   return {
     onDbPull,

@@ -105,9 +105,101 @@ describe("SSE 协议解析", () => {
     parser.push("", true);
     expect(events.map((event) => event.data)).toEqual(["first", "second"]);
   });
+  it("忽略流开头的 UTF-8 BOM，后续内容中的 BOM 不作为字段前缀处理", () => {
+    const events: any[] = [];
+    const parser = new SSEParser((event: any) => events.push(event));
+    parser.push("\uFEFFdata: first\n\n");
+    expect(events.map((event) => event.data)).toEqual(["first"]);
+    parser.push("data: \uFEFFsecond\n\n");
+    expect(events.map((event) => event.data)).toEqual([
+      "first",
+      "\uFEFFsecond",
+    ]);
+  });
+  it("CR 空行立即结束事件，CRLF 跨分片仍保留多行 data", () => {
+    const events: any[] = [];
+    const parser = new SSEParser((event: any) => events.push(event));
+    parser.push("data: done\r\r");
+    expect(events.map((event) => event.data)).toEqual(["done"]);
+    parser.push("data: first\r");
+    parser.push("\ndata: second\r\n\r");
+    parser.push("\n");
+    expect(events.map((event) => event.data)).toEqual([
+      "done",
+      "first\nsecond",
+    ]);
+  });
 });
 
 describe("原生 HTTP 集成", () => {
+  it("Chat Completions SSE 以 UTF-8 BOM 开头时保留首段文本", async () => {
+    const url = await endpoint((_req, res) => {
+      res.setHeader("Content-Type", "text/event-stream");
+      const first = Buffer.from(
+        sse({ choices: [{ delta: { content: "首段" }, finish_reason: null }] }),
+      );
+      res.write(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), first]));
+      res.end(
+        sse({
+          choices: [{ delta: { content: "尾段" }, finish_reason: "stop" }],
+        }),
+      );
+    });
+    const request = run(url, "chat-completions");
+    expect(await request.done).toMatchObject({
+      type: "done",
+      text: "首段尾段",
+      status: "completed",
+    });
+    expect(request.events.filter((event) => event.type === "delta")).toEqual([
+      { type: "delta", text: "首段" },
+      { type: "delta", text: "尾段" },
+    ]);
+  });
+  it("CR 换行且完成事件以空行结束、连接保持打开时立即完成", async () => {
+    const url = await endpoint((_req, res) => {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.flushHeaders();
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "完成" }, finish_reason: "stop" }],
+        })}\r\r`,
+      );
+    });
+    expect(
+      await run(url, "chat-completions", true, { timeoutMs: 300 }).done,
+    ).toMatchObject({
+      type: "done",
+      text: "完成",
+      status: "completed",
+    });
+  });
+  it("连接测试的中文错误跨字节分块时不会乱码", async () => {
+    const url = await endpoint((_req, res) => {
+      res.statusCode = 400;
+      res.setHeader("Content-Type", "application/json");
+      const payload = Buffer.from(
+        JSON.stringify({ error: { message: "参数无效：请检查模型名称" } }),
+        "utf8",
+      );
+      const marker = payload.indexOf(Buffer.from("参"));
+      res.write(payload.subarray(0, marker + 1));
+      setTimeout(() => res.end(payload.subarray(marker + 1)), 10);
+    });
+    const result = await probeConnection(
+      {
+        baseUrl: url,
+        protocol: "responses",
+        models: [{ id: "test-model" }],
+      },
+      "synthetic-secret",
+      "test-model",
+      { timeoutMs: 2000 },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("参数无效：请检查模型名称");
+    expect(result.message).not.toContain("\uFFFD");
+  });
   it.each(["responses", "chat-completions"] as const)(
     "%s 非流式请求和返回",
     async (protocol) => {

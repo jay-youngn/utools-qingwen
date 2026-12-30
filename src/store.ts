@@ -36,6 +36,23 @@ import type {
   Snapshot,
 } from "./types";
 
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    a === null ||
+    b === null
+  )
+    return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => sameValue(left[key], right[key]));
+}
+
 export function createChatStore(bridge: Bridge) {
   let initialized = false;
   let lastConversations = readLastConversationByAssistant();
@@ -456,12 +473,52 @@ export function createChatStore(bridge: Bridge) {
   function updateConversation(value: Conversation) {
     const index = state.conversations.findIndex((item) => item.id === value.id);
     if (index < 0) throw new Error("聊天不存在");
+    const baseline = state.conversations[index]!;
+    // Read the latest synced record and apply only the fields this action
+    // actually changed, so untouched remote edits and deletions are respected.
+    const latest = bridge
+      .load()
+      .conversations.find((item) => item.id === value.id);
+    if (!latest) {
+      discardConversation(value.id);
+      throw new Error("聊天不存在或已被删除，未保存");
+    }
+    const next: Conversation = { ...latest };
+    let changed = false;
+    let renamed = false;
+    if (!sameValue(value.assistantId, baseline.assistantId)) {
+      next.assistantId = value.assistantId;
+      changed = true;
+    }
+    if (!sameValue(value.title, baseline.title)) {
+      next.title = value.title;
+      renamed = true;
+      changed = true;
+    }
+    if (!sameValue(value.systemPrompt, baseline.systemPrompt)) {
+      next.systemPrompt = value.systemPrompt;
+      changed = true;
+    }
+    if (!sameValue(value.providerId, baseline.providerId)) {
+      next.providerId = value.providerId;
+      changed = true;
+    }
+    if (!sameValue(value.modelId, baseline.modelId)) {
+      next.modelId = value.modelId;
+      changed = true;
+    }
+    if (!sameValue(value.parameters, baseline.parameters)) {
+      next.parameters = JSON.parse(JSON.stringify(value.parameters));
+      changed = true;
+    }
+    if (!sameValue(value.pinnedAt, baseline.pinnedAt)) {
+      if (value.pinnedAt === undefined) delete next.pinnedAt;
+      else next.pinnedAt = value.pinnedAt;
+      changed = true;
+    }
     // Only a rename should reorder the list; model/parameter edits keep their position.
-    const next =
-      value.title !== state.conversations[index]!.title
-        ? { ...value, updatedAt: Date.now() }
-        : value;
-    persist("conversation", next);
+    if (renamed) next.updatedAt = Date.now();
+    if (changed) persist("conversation", next);
     state.conversations[index] = JSON.parse(JSON.stringify(next));
   }
   function renameConversation(id: string, title: string) {
@@ -502,22 +559,25 @@ export function createChatStore(bridge: Bridge) {
     matches: (item: { providerId: string; modelId: string }) => boolean,
     target: ModelTarget,
   ) {
+    // Read persisted records so chats hidden by a pending soft delete are
+    // remapped too; only the model fields change, preserving other synced edits.
+    const snapshot = bridge.load();
     let assistants = 0;
     let conversations = 0;
-    for (const item of state.assistants) {
+    for (const item of snapshot.assistants) {
       if (!matches(item)) continue;
       const updated = { ...item, ...target };
       persist("assistant", updated);
       const index = state.assistants.findIndex((a) => a.id === item.id);
-      state.assistants[index] = updated;
+      if (index !== -1) state.assistants[index] = updated;
       assistants++;
     }
-    for (const item of state.conversations) {
+    for (const item of snapshot.conversations) {
       if (!matches(item)) continue;
       const updated = { ...item, ...target };
       persist("conversation", updated);
       const index = state.conversations.findIndex((c) => c.id === item.id);
-      state.conversations[index] = updated;
+      if (index !== -1) state.conversations[index] = updated;
       conversations++;
     }
     return { assistants, conversations };

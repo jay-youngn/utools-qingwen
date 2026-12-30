@@ -288,6 +288,21 @@ describe("uTools 数据存储适配", () => {
     storage.removeProvider("p1");
     expect(secrets.size).toBe(0);
   });
+  it("删除供应商时密钥清理失败，配置保留并可重试", () => {
+    const { storage, secrets, utools } = database();
+    storage.saveProvider({ id: "p1" }, "key");
+    vi.mocked(utools.dbCryptoStorage.removeItem).mockImplementationOnce(() => {
+      throw new Error("加密存储暂不可用");
+    });
+    expect(() => storage.removeProvider("p1")).toThrow("加密存储暂不可用");
+    expect(storage.list("provider").map((item: any) => item.id)).toEqual([
+      "p1",
+    ]);
+    expect(storage.getSecret("p1")).toBe("key");
+    storage.removeProvider("p1");
+    expect(storage.list("provider")).toEqual([]);
+    expect(secrets.size).toBe(0);
+  });
   it("消息按会话分键，按需加载、搜索并整会话删除", () => {
     const { storage, docs } = database();
     storage.save("message", {

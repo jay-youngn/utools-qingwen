@@ -96,16 +96,18 @@ function probeConnection(provider, apiKey, model, options = {}) {
       { method: "POST", headers },
       (incoming) => {
         response = incoming;
+        const decoder = new StringDecoder("utf8");
         let raw = "";
         let received = 0;
         incoming.on("data", (chunk) => {
           if (settled) return;
           received += chunk.length;
           if (received > limit) return fail("响应内容过大，请检查根地址");
-          raw += chunk;
+          raw += decoder.write(chunk);
         });
         incoming.on("end", () => {
           if (settled) return;
+          raw += decoder.end();
           const status = incoming.statusCode;
           if (status < 200 || status >= 300) {
             let detail = raw;
