@@ -54,7 +54,7 @@ watch(
   },
 );
 const html = computed(() => renderMarkdown(rendered.value));
-const copied = ref<"markdown" | "plain" | null>(null);
+const copied = ref<"markdown" | "plain" | "user" | null>(null);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let codeButton: HTMLElement | null = null;
 let codeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -69,7 +69,7 @@ const statuses = {
   cancelled: "已停止生成",
   error: "生成失败",
 };
-function copy(format: "markdown" | "plain") {
+function copy(format: "markdown" | "plain" | "user") {
   const content = props.message.content;
   emit(
     "copy",
@@ -156,14 +156,28 @@ function contentClick(event: MouseEvent) {
       <div
         v-if="message.status !== 'generating' && (message.content || retryable)"
         class="message-actions"
+        :class="{ active: copied !== null }"
       >
-        <button
-          v-if="message.role === 'user'"
-          class="text-button"
-          @click="emit('edit')"
-        >
-          <Pencil :size="12" />重新编辑
-        </button>
+        <template v-if="message.role === 'user'">
+          <button
+            v-if="message.content"
+            class="icon-button"
+            aria-label="复制消息"
+            title="复制消息"
+            @click="copy('user')"
+          >
+            <Check v-if="copied === 'user'" class="copy-success" :size="15" />
+            <Copy v-else :size="15" />
+          </button>
+          <button
+            class="icon-button"
+            aria-label="重新编辑"
+            title="重新编辑"
+            @click="emit('edit')"
+          >
+            <Pencil :size="15" />
+          </button>
+        </template>
         <template v-else-if="message.content">
           <button
             class="icon-button"

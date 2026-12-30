@@ -1699,7 +1699,7 @@ describe("聊天交互与列表管理", () => {
     await input.trigger("keydown", { key: "ArrowUp" });
     const edit = wrapper
       .findAll(".message.user button")
-      .find((button) => button.text() === "重新编辑")!;
+      .find((button) => button.attributes("aria-label") === "重新编辑")!;
     await edit.trigger("click");
     await wrapper.get("[data-confirm-cancel]").trigger("click");
     expect(input.element.value).toBe("保留草稿");
@@ -1751,6 +1751,36 @@ describe("聊天交互与列表管理", () => {
     expect(markdownToPlainText(source)).toBe(
       "标题\n\n粗体 说明 图示\n\n3. x\n  • y\n\n  const x = 1;\n\nA\tB\n1\t2",
     );
+  });
+
+  it("用户消息只显示复制与编辑图标，复制原文并可独立显示成功状态", async () => {
+    const { wrapper, mock } = mountApp({
+      conversations: [chat("c", "对话", 10)],
+      messages: [
+        message("a", "c", "原始**提问**"),
+        { ...message("b", "c", "回复"), role: "assistant" as const },
+      ],
+    });
+    await wrapper.get(".conversation-item").trigger("click");
+    const actions = wrapper.get(".message.user .message-actions");
+    expect(actions.text()).toBe("");
+    expect(
+      actions.findAll("button").map((button) => button.attributes("title")),
+    ).toEqual(["复制消息", "重新编辑"]);
+    const copy = wrapper.get('[aria-label="复制消息"]');
+    vi.mocked(mock.bridge.copyText).mockRejectedValueOnce(
+      new Error("剪贴板不可用"),
+    );
+    await copy.trigger("click");
+    await flushPromises();
+    expect(copy.find(".copy-success").exists()).toBe(false);
+    expect(actions.classes()).not.toContain("active");
+    await copy.trigger("click");
+    await flushPromises();
+    expect(mock.bridge.copyText).toHaveBeenLastCalledWith("原始**提问**");
+    expect(copy.find(".copy-success").exists()).toBe(true);
+    expect(actions.classes()).toContain("active");
+    wrapper.unmount();
   });
 
   it("保留 Markdown 复制，纯文本失败不显示已复制", async () => {
