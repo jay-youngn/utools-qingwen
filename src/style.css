@@ -307,6 +307,17 @@ svg {
   font-size: var(--font-sm);
   color: var(--text-primary);
 }
+.icon-button.batch-select-button {
+  width: 26px;
+  height: 26px;
+  margin-right: 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+}
+.icon-button.batch-select-button:hover:not(:disabled) {
+  background: var(--brand-100);
+  color: var(--brand-700);
+}
 .chat-search {
   position: relative;
   display: flex;
@@ -347,6 +358,7 @@ svg {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 .conversation-row {
   position: relative;

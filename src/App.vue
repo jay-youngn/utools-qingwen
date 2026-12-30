@@ -55,6 +55,7 @@ import AssistantSelector from "./components/AssistantSelector.vue";
 import AssistantManager from "./components/AssistantManager.vue";
 import ParameterPanel from "./components/ParameterPanel.vue";
 import MessageBubble from "./components/MessageBubble.vue";
+import BatchSelectIcon from "./components/BatchSelectIcon.vue";
 
 const store = createChatStore(bridge);
 const { state } = store;
@@ -380,7 +381,7 @@ function askBatchDelete() {
   );
   askConfirm({
     title: "删除聊天",
-    message: `删除选中的 ${ids.length} 个聊天及所有消息？删除后 ${UNDO_WINDOW / 1000} 秒内可撤销。`,
+    message: `删除选中的 ${ids.length} 个聊天及所有消息？`,
     items: titles,
     run: () => {
       const hidden = store.softDeleteConversations(ids);
@@ -849,11 +850,13 @@ onBeforeUnmount(() => {
           <span>最近聊天</span>
           <button
             type="button"
-            class="text-button"
+            class="icon-button batch-select-button"
             :disabled="!chats.length"
+            title="批量操作"
+            aria-label="批量操作"
             @click="enterSelect"
           >
-            管理
+            <BatchSelectIcon :size="15" />
           </button>
         </template>
       </div>

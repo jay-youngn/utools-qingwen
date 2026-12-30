@@ -1538,8 +1538,7 @@ describe("聊天交互与列表管理", () => {
   }
   const enterSelect = async (wrapper: ReturnType<typeof mount>) => {
     await wrapper
-      .findAll(".list-heading button")
-      .find((button) => button.text() === "管理")!
+      .get('.list-heading button[aria-label="批量操作"]')
       .trigger("click");
     await nextTick();
   };
@@ -1870,9 +1869,7 @@ describe("聊天交互与列表管理", () => {
     await nextTick();
     const dialog = wrapper.get('[role="dialog"]');
     expect(dialog.attributes("aria-label")).toBe("删除聊天");
-    expect(dialog.text()).toContain(
-      "删除选中的 2 个聊天及所有消息？删除后 5 秒内可撤销。",
-    );
+    expect(dialog.text()).toContain("删除选中的 2 个聊天及所有消息？");
     expect(
       wrapper.findAll(".confirm-items li").map((item) => item.text()),
     ).toEqual(["旅行计划", "代码评审"]);
