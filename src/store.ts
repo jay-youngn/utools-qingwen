@@ -483,7 +483,8 @@ export function createChatStore(bridge: Bridge) {
       discardConversation(value.id);
       throw new Error("聊天不存在或已被删除，未保存");
     }
-    const next: Conversation = { ...latest };
+    const merged = mergePendingChat(latest);
+    const next: Conversation = { ...merged };
     let changed = false;
     let renamed = false;
     if (!sameValue(value.assistantId, baseline.assistantId)) {
@@ -499,11 +500,13 @@ export function createChatStore(bridge: Bridge) {
       next.systemPrompt = value.systemPrompt;
       changed = true;
     }
-    if (!sameValue(value.providerId, baseline.providerId)) {
+    // Provider and model must move together: merging them separately can pair
+    // a local provider with a remotely changed model that provider lacks.
+    if (
+      !sameValue(value.providerId, baseline.providerId) ||
+      !sameValue(value.modelId, baseline.modelId)
+    ) {
       next.providerId = value.providerId;
-      changed = true;
-    }
-    if (!sameValue(value.modelId, baseline.modelId)) {
       next.modelId = value.modelId;
       changed = true;
     }

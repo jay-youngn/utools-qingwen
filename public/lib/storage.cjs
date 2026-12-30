@@ -293,10 +293,25 @@ function createStorage(utools) {
       (record) => record.providerId === id,
     );
     if (used) throw new Error("供应商仍被助手或聊天引用，请先更换其模型");
-    // Remove the secret first: if that fails, the provider stays visible so the
-    // user can retry instead of leaving an unreachable key behind.
-    secretStore().removeItem(`${PREFIX}key/${id}`);
-    remove("provider", id);
+    const store = secretStore();
+    const key = `${PREFIX}key/${id}`;
+    const previousKey = store.getItem(key);
+    // Remove the secret first so a crypto-store failure leaves the provider
+    // visible for retry; restore it if the provider document removal fails.
+    store.removeItem(key);
+    try {
+      remove("provider", id);
+    } catch (error) {
+      try {
+        if (previousKey) store.setItem(key, previousKey);
+        else store.removeItem(key);
+      } catch (restoreError) {
+        throw new Error(
+          `删除供应商失败，且密钥未能恢复：${error?.message || error}；${restoreError?.message || restoreError}`,
+        );
+      }
+      throw error;
+    }
   }
   return {
     onDbPull,

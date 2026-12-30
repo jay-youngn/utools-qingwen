@@ -303,6 +303,22 @@ describe("uTools 数据存储适配", () => {
     expect(storage.list("provider")).toEqual([]);
     expect(secrets.size).toBe(0);
   });
+  it("删除供应商时配置删除失败，已删密钥会被恢复", () => {
+    const { storage, secrets, utools } = database();
+    storage.saveProvider({ id: "p1" }, "key");
+    vi.mocked(utools.db.remove).mockReturnValueOnce({
+      ok: false,
+      message: "disk full",
+    } as any);
+    expect(() => storage.removeProvider("p1")).toThrow("disk full");
+    expect(storage.list("provider").map((item: any) => item.id)).toEqual([
+      "p1",
+    ]);
+    expect(storage.getSecret("p1")).toBe("key");
+    storage.removeProvider("p1");
+    expect(storage.list("provider")).toEqual([]);
+    expect(secrets.size).toBe(0);
+  });
   it("消息按会话分键，按需加载、搜索并整会话删除", () => {
     const { storage, docs } = database();
     storage.save("message", {

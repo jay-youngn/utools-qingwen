@@ -1069,6 +1069,71 @@ describe("聊天状态与持久化", () => {
     expect(mock.data.conversations[0]!.title).toBe("远端三改");
     expect(mock.data.conversations[0]!.pinnedAt).toBeUndefined();
   });
+  it("同步通知到达前，切换供应商时模型按整体更新，不拼出无效组合", () => {
+    const providerB = {
+      ...provider,
+      id: "provider-2",
+      name: "另一供应商",
+      models: [{ id: "test-model", name: "测试模型" }],
+    };
+    const mock = memoryBridge({
+      providers: [
+        {
+          ...provider,
+          models: [
+            { id: "test-model", name: "测试模型" },
+            { id: "model-2", name: "模型二" },
+          ],
+        },
+        providerB,
+      ],
+    });
+    const store = createChatStore(mock.bridge);
+    const chat = store.newConversation();
+    const remote = createChatStore(mock.bridge);
+    remote.updateConversation({
+      ...remote.state.conversations.find((item) => item.id === chat.id)!,
+      providerId: provider.id,
+      modelId: "model-2",
+    });
+    store.updateConversation({
+      ...store.conversation()!,
+      providerId: providerB.id,
+      modelId: "test-model",
+    });
+    expect(mock.data.conversations[0]).toMatchObject({
+      providerId: providerB.id,
+      modelId: "test-model",
+    });
+    store.send("切换后发送");
+    expect(mock.latest().input).toMatchObject({
+      providerId: providerB.id,
+      model: "test-model",
+    });
+  });
+  it("首轮标题尚未保存时置顶保留标题和时间并完成保存", () => {
+    const mock = memoryBridge();
+    const store = createChatStore(mock.bridge);
+    const chatId = store.newConversation().id;
+    const save = vi.mocked(mock.bridge.save);
+    const persist = save.getMockImplementation()!;
+    save.mockImplementationOnce(persist).mockImplementationOnce(() => {
+      throw new Error("会话写入失败");
+    });
+    store.send("问题");
+    expect(store.state.unsaved[chatId]?.kind).toBe("conversation");
+    expect(store.conversation()!.title).toBe("问题");
+    const failedUpdatedAt = store.conversation()!.updatedAt;
+    expect(mock.data.conversations[0]!.title).toBe("新聊天");
+    store.setPinned(chatId, true);
+    expect(mock.data.conversations[0]).toMatchObject({
+      title: "问题",
+      updatedAt: failedUpdatedAt,
+    });
+    expect(mock.data.conversations[0]!.pinnedAt).toBeGreaterThan(0);
+    expect(store.state.unsaved).toEqual({});
+    expect(store.conversation()!.title).toBe("问题");
+  });
   it("同步通知到达前，修改模型、参数与置顶不会复活远端已删除的聊天", () => {
     const mock = memoryBridge();
     const store = createChatStore(mock.bridge);
