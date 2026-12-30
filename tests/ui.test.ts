@@ -1707,6 +1707,7 @@ describe("聊天交互与列表管理", () => {
     await wrapper.get(".button.danger-solid").trigger("click");
     await nextTick();
     expect(input.element.value).toBe("第一条\n多行");
+    expect(wrapper.get(".composer").classes()).toContain("editing");
     expect(input.element.selectionStart).toBe(input.element.value.length);
     expect(document.activeElement).toBe(input.element);
     expect(mock.bridge.start).not.toHaveBeenCalled();

@@ -204,6 +204,15 @@ const messageList = ref<HTMLElement>();
 const followScroll = ref(true);
 const toast = ref("");
 let toastTimer: ReturnType<typeof setTimeout>;
+const editHighlight = ref(false);
+let editHighlightTimer: ReturnType<typeof setTimeout> | undefined;
+function highlightComposer() {
+  editHighlight.value = true;
+  clearTimeout(editHighlightTimer);
+  editHighlightTimer = setTimeout(() => {
+    editHighlight.value = false;
+  }, 1400);
+}
 const DRAFTS_KEY = "qingwen:drafts";
 function loadDrafts() {
   try {
@@ -498,6 +507,7 @@ function refillQuestion(message: Message) {
       throw new Error("聊天或草稿已变化，请重新选择提问");
     }
     draft.value = message.content;
+    highlightComposer();
     nextTick(() => {
       const el = input.value;
       if (!el || draftKey.value !== key) return;
@@ -766,6 +776,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("scroll", onMenuDismiss, true);
   window.removeEventListener("resize", onMenuDismiss);
   clearTimeout(toastTimer);
+  clearTimeout(editHighlightTimer);
   clearTimeout(undoTimer);
   clearTimeout(searchTimer);
   // Timers die with the window; flush what already expired and let the next
@@ -1093,7 +1104,10 @@ onBeforeUnmount(() => {
         >
           <ArrowDown :size="16" />
         </button>
-        <div class="composer" :class="{ busy: running }">
+        <div
+          class="composer"
+          :class="{ busy: running, editing: editHighlight }"
+        >
           <textarea
             ref="input"
             v-model="draft"
